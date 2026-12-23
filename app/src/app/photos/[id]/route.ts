@@ -6,6 +6,7 @@ import { createS3BlobStore } from "@/server/photos/blob-store.s3";
 import type { BlobStore } from "@/server/photos/blob-store";
 import { parsePhotoConfig } from "@/server/photos/config";
 import { readPhoto } from "@/server/photos/read-photo";
+import { photoThumbnail } from "@/server/photos/thumbnail";
 
 export const runtime = "nodejs";
 const PRIVATE = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
@@ -21,13 +22,16 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     if (viewer.kind !== "user") return failure(viewer.kind === "unavailable" ? 503 : 401);
     const { id } = await params;
     if (id.length !== 36 || !ID.test(id)) return failure(404);
+    const size = req.nextUrl.searchParams.getAll("size");
+    if (size.length > 1 || (size.length === 1 && size[0] !== "thumb")) return failure(404);
     const config = parsePhotoConfig(process.env);
     if (!config.ok || !config.value) return failure(503);
     blobs = createS3BlobStore(config.value);
     const result = await readPhoto(getAppDb(), blobs, { userId: viewer.userId, gen: viewer.gen }, id, req.signal);
     if (!result.ok) return failure(result.error === "not_found" ? 404 : 503);
     if (req.signal.aborted) return failure(503);
-    return new Response(new Uint8Array(result.value.bytes), { status: 200, headers: { ...PRIVATE, "Content-Type": "image/jpeg" } });
+    const bytes = size.length === 1 ? await photoThumbnail(result.value.bytes) : result.value.bytes;
+    return new Response(new Uint8Array(bytes), { status: 200, headers: { ...PRIVATE, "Content-Type": "image/jpeg" } });
   } catch {
     return failure(503);
   } finally {

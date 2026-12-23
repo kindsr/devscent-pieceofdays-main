@@ -28,6 +28,7 @@ export type ActionError =
   | "invalid_font"
   | "invalid_reflection_time"
   | "not_found"
+  | "limit_reached"
   | "conflict";
 export type ActionResult<T> = { ok: true; value: T } | { ok: false; error: ActionError };
 

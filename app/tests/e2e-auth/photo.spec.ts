@@ -46,7 +46,7 @@ test("one synthetic photo can be selected/cancelled, really stored/read privatel
   expect(rows[0]!.moment_id).toBe(reply.value.id);
   const src = `/photos/${rows[0]!.id}`;
   const image = piece(page, "한 장으로 남긴 가짜 시험 기억").getByRole("img", { name: "조각 사진", exact: true });
-  await expect(image).toHaveAttribute("src", src);
+  await expect(image).toHaveAttribute("src", `${src}?size=thumb`);
   await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth)).toBe(48);
   const owned = await page.request.get(src, { maxRedirects: 0 });
   expect(owned.status()).toBe(200);
@@ -56,6 +56,11 @@ test("one synthetic photo can be selected/cancelled, really stored/read privatel
   const bytes = await owned.body();
   expect(hash(bytes)).toBe(rows[0]!.sha256);
   expect(hash((await fixtureObject(rows[0]!.object_key))!)).toBe(hash(bytes));
+  const thumb = await page.request.get(`${src}?size=thumb`, { maxRedirects: 0 });
+  expect(thumb.status()).toBe(200);
+  expect(thumb.headers()["content-type"]).toBe("image/jpeg");
+  expect(thumb.headers()["cache-control"]).toBe("private, no-store");
+  expect((await page.request.get(`${src}?size=large`, { maxRedirects: 0 })).status()).toBe(404);
   for (const privateValue of [account.userId, rows[0]!.object_key, rows[0]!.sha256]) expect(JSON.stringify(reply).includes(privateValue)).toBe(false);
 
   const foreign = await browser.newContext({ baseURL: AUTH_BASE });
@@ -63,6 +68,7 @@ test("one synthetic photo can be selected/cancelled, really stored/read privatel
     const otherPage = await foreign.newPage();
     await signIn(otherPage, "kakao");
     const denied = await foreign.request.get(src, { maxRedirects: 0 });
+    expect((await foreign.request.get(`${src}?size=thumb`, { maxRedirects: 0 })).status()).toBe(404);
     const absent = await foreign.request.get(`/photos/${randomUUID()}`, { maxRedirects: 0 });
     expect(denied.status()).toBe(404);
     expect(absent.status()).toBe(404);
@@ -172,5 +178,87 @@ test("real multipart HTTP rejects wrong Origin, unknown fields and disguised con
   expect(conflict.status()).toBe(409);
   expect(await conflict.json()).toEqual({ ok: false, error: "conflict" });
   expect(await momentsOf(account.userId)).toHaveLength(1);
+  expect(await photosOf(account.userId)).toHaveLength(1);
+});
+
+async function savePhoto(page: Page, text: string) {
+  await topAdd(page).click();
+  await memo(page).fill(text);
+  await input(page).setInputFiles(await syntheticPhoto());
+  await dialog(page).getByRole("button", { name: "저장", exact: true }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(statusWith(page, DIARY_TEXT.created)).toBeVisible();
+}
+
+test("a photo that fails to load is retried twice, then explained with a reload button that brings it back; the calendar hides it without a button", async ({ page }) => {
+  await signIn(page);
+  await savePhoto(page, "불러오기 실패 시험");
+  const thumbs = (url: URL) => url.pathname.startsWith("/photos/") && url.searchParams.get("size") === "thumb";
+  let calls = 0;
+  await page.route(thumbs, (route) => { calls++; return route.fulfill({ status: 503, contentType: "text/plain", body: "ci-only" }); });
+  await page.reload(); // SSR 이미지라 hydration 전에 실패할 수 있다.
+  const card = piece(page, "불러오기 실패 시험");
+  const text = card.getByText("사진을 불러오지 못했어요. 저장된 사진은 그대로예요.", { exact: true });
+  await expect(text).toBeVisible({ timeout: 15_000 });
+  expect(calls, "first request and two automatic retries").toBe(3);
+  await expect(card.getByRole("img")).toHaveCount(0);
+
+  await page.goto("/days");
+  const cell = page.getByRole("link", { name: /조각 1개$/ });
+  await expect(cell).toBeVisible();
+  await expect(cell.locator("img")).toHaveCount(0, { timeout: 15_000 });
+  await expect(cell.getByRole("button")).toHaveCount(0);
+
+  await page.goto("/");
+  await expect(text).toBeVisible({ timeout: 15_000 });
+  await page.unroute(thumbs);
+  await card.getByRole("button", { name: "다시 불러오기", exact: true }).click();
+  const image = card.getByRole("img", { name: "조각 사진", exact: true });
+  await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth)).toBe(48);
+  await expect(text).toHaveCount(0);
+});
+
+test("upload refusals say what to do and keep the draft: unusable files block saving, expired login offers a new window, busy is retried with the same requestId", async ({ page }) => {
+  const account = await signIn(page);
+  await topAdd(page).click();
+  await memo(page).fill("거절돼도 남는 메모");
+  const save = dialog(page).getByRole("button", { name: "저장", exact: true });
+  await input(page).setInputFiles({ name: "ci-only.heic", mimeType: "image/heic", buffer: Buffer.from("ci-only") });
+  await expect(save).toBeDisabled();
+  await input(page).setInputFiles({ name: "ci-only.jpg", mimeType: "image/jpeg", buffer: Buffer.alloc(8 * 1024 * 1024 + 1) });
+  await expect(save).toBeDisabled();
+  await input(page).setInputFiles(await syntheticPhoto());
+  await expect(save).toBeEnabled();
+
+  let reply: { status: number; error: string } | null = null;
+  const requestIds: (string | undefined)[] = [];
+  let busy = 0;
+  await page.route("**/photos/upload", (route) => {
+    requestIds.push(/name="requestId"\r\n\r\n([0-9a-f-]{36})/.exec(route.request().postDataBuffer()?.toString("latin1") ?? "")?.[1]);
+    if (busy > 0) { busy--; return route.fulfill({ status: 503, json: { ok: false, error: "busy" } }); }
+    return reply ? route.fulfill({ status: reply.status, json: { ok: false, error: reply.error } }) : route.continue();
+  });
+  for (const [status, error, text] of [
+    [413, "photo_too_large", /사진이 너무 커요/], [400, "invalid_photo", /사진으로 읽을 수 없어요/],
+    [429, "limit_reached", /하루에 사진은 30장/], [401, "not_signed_in", /로그인이 끝났어요/],
+  ] as const) {
+    reply = { status, error };
+    await save.click();
+    await expect(dialog(page).getByRole("alert").filter({ hasText: text })).toBeVisible();
+    await expect(memo(page)).toHaveValue("거절돼도 남는 메모");
+    expect(await input(page).evaluate((element: HTMLInputElement) => element.files?.length)).toBe(1);
+  }
+  await expect(dialog(page).getByRole("link", { name: "새 창에서 로그인", exact: true })).toHaveAttribute("target", "_blank");
+  expect(await momentsOf(account.userId)).toEqual([]);
+
+  reply = null;
+  busy = 1;
+  requestIds.length = 0;
+  await save.click();
+  await expect(dialog(page)).toHaveCount(0, { timeout: 15_000 });
+  await expect(statusWith(page, DIARY_TEXT.created)).toBeVisible();
+  expect(requestIds).toHaveLength(2);
+  expect(requestIds[0]).toMatch(/^[0-9a-f-]{36}$/);
+  expect(requestIds[1]).toBe(requestIds[0]);
   expect(await photosOf(account.userId)).toHaveLength(1);
 });

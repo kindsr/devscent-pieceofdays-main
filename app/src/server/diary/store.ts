@@ -7,7 +7,7 @@ export type MomentRef = { id: string; version: number };
 
 /** 기록 쓰기 port(PLAN_mvp-domain-storage §3). userId는 신뢰된 서버 문맥에서만 받는다. */
 export interface DiaryWriteStore {
-  createMoment(userId: string, body: string): Promise<Result<MomentRef, "invalid_body" | "not_found">>;
+  createMoment(userId: string, body: string): Promise<Result<MomentRef, "invalid_body" | "not_found" | "limit_reached">>;
   updateMoment(
     userId: string,
     id: string,
