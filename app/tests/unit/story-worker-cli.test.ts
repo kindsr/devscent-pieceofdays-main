@@ -201,15 +201,28 @@ describe("runStoryWorkerCli: several jobs in one run", () => {
     const r = replies(
       { expired: 1, enqueued: 3, result: "succeeded" },
       { expired: 0, enqueued: 1, result: "skipped" },
-      { expired: 2, enqueued: 0, result: "failed" },
+      { expired: 2, enqueued: 0, result: "succeeded" },
       { expired: 0, enqueued: 0, result: "none" },
     );
     const io = sinks();
     expect(await run({ env, request: r.request, now: clock(0, 100), ...io })).toBe(0);
-    expect(io.out).toEqual(['{"expired":3,"enqueued":4,"result":"failed"}\n']);
+    expect(io.out).toEqual(['{"expired":3,"enqueued":4,"result":"succeeded"}\n']);
     expect(io.err).toEqual([]);
     expect(r.signals).toHaveLength(4);
     expect(new Set(r.signals).size, "one deadline for the whole run").toBe(1);
+  });
+
+  it("stops the round after a failed job so an outage cannot burn through the queue and the budget", async () => {
+    const run = await load();
+    const r = replies(
+      { expired: 0, enqueued: 5, result: "succeeded" },
+      { expired: 0, enqueued: 0, result: "failed" },
+      { expired: 0, enqueued: 0, result: "succeeded" },
+    );
+    const io = sinks();
+    expect(await run({ env, request: r.request, now: clock(0, 100), ...io })).toBe(0);
+    expect(r.signals).toHaveLength(2);
+    expect(io.out).toEqual(['{"expired":0,"enqueued":5,"result":"failed"}\n']);
   });
 
   it("stops after one call for none or closed", async () => {
