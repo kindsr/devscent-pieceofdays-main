@@ -50,7 +50,7 @@ export async function runOneStoryJob(deps: {
   }
   if (signal.aborted) return { expired, enqueued, result: await notSent("timeout") };
   const mark = await markStorySent(db, job, claude.model);
-  if (!mark.ok) return { expired, enqueued, result: "failed" };
+  if (!mark.ok) return { expired, enqueued, result: mark.error === "month_full" ? "skipped" : "failed" };
   if (signal.aborted) {
     // 'sent' 행을 남긴 뒤 송신하지 않았으므로 not_sent로 정산한다.
     return { expired, enqueued, result: await finishStoryJob(db, job, { ok: false, error: "timeout", sent: false, usage: null }) };

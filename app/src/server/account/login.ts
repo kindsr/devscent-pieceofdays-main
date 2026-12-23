@@ -3,6 +3,7 @@
  *
  * identity는 F4에서 검증한 서버 인증 사건에서만 온다. 이 함수는 OAuth·HTTP·세션을 다루지 않는다.
  * user·identity·계정·원장·잔액·first_login_at은 한 트랜잭션에서 모두 커밋되거나 모두 남지 않는다.
+ * 새 사용자는 전체 행(탈퇴 대기 포함)이 SIGNUP_USER_MAX보다 적을 때만 만든다. 기존 사용자의 로그인·복구에는 상한이 없다.
  * 기존 identity는 users 행을 잠근 뒤 상태로 분기한다: active만 지급 흐름, 탈퇴 대기는 지급·쓰기 없음(PLAN_account-lifecycle §3·§9).
  */
 import "server-only";
@@ -15,7 +16,13 @@ export type LoginIdentity = { provider: string; subject: string };
 export type LoginOutcome =
   | { kind: "active"; userId: string; gen: number; createdUser: boolean; granted: boolean; balance: number }
   | { kind: "pending_deletion"; userId: string; gen: number; purgeAfter: Date }
-  | { kind: "purge_due" };
+  | { kind: "purge_due" }
+  | { kind: "signup_closed" };
+
+/** 첫 공개 가입 상한(2026-12-23 사용자 결정). 환경(DB)마다 따로 센다. */
+export const SIGNUP_USER_MAX = 100;
+/** 새 사용자 판정을 한 줄로 세우는 트랜잭션 advisory lock 키. migration 실행기·AI 비용 판정 키와 다르다. */
+const SIGNUP_LOCK_KEY = 7_063_100_001;
 
 const PROVIDER_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 const SUBJECT_MAX = 255;
@@ -33,15 +40,26 @@ function isValidIdentity(identity: LoginIdentity): boolean {
 /** 같은 identity를 다른 연결이 먼저 만들었다. 이 트랜잭션은 고아 user 없이 ROLLBACK되어야 한다. */
 class IdentityRaceLost extends Error {}
 
-async function attempt(tx: Tx, identity: LoginIdentity): Promise<LoginOutcome> {
+async function findIdentityUser(tx: Tx, identity: LoginIdentity): Promise<string | undefined> {
   const found = await tx.query<{ user_id: string }>(
     "SELECT user_id FROM pod.auth_identities WHERE provider = $1 AND subject = $2",
     [identity.provider, identity.subject],
   );
-  let userId = found.rows[0]?.user_id;
+  return found.rows[0]?.user_id;
+}
+
+async function attempt(tx: Tx, identity: LoginIdentity): Promise<LoginOutcome> {
+  let userId = await findIdentityUser(tx, identity);
+  if (userId === undefined) {
+    // 동시 가입이 상한을 넘지 않게 COMMIT까지 한 명씩 판정한다. 기다리는 동안 같은 identity가 먼저 가입했으면 기존 사용자다.
+    await tx.query("SELECT pg_advisory_xact_lock($1::bigint)", [SIGNUP_LOCK_KEY]);
+    userId = await findIdentityUser(tx, identity);
+  }
   let createdUser = false;
   let gen: number;
   if (userId === undefined) {
+    const total = await tx.query<{ n: number }>("SELECT count(*)::int AS n FROM pod.users");
+    if (total.rows[0]!.n >= SIGNUP_USER_MAX) return { kind: "signup_closed" };
     const user = await tx.query<{ id: string; gen: number }>(
       "INSERT INTO pod.users DEFAULT VALUES RETURNING id, auth_generation AS gen",
     );

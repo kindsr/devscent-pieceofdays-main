@@ -39,6 +39,8 @@ export const STORY_PHOTO_MAX_BYTES = 256 * 1024;
 export const STORY_PHOTOS_TOTAL_MAX_BYTES = 4 * 1024 * 1024;
 /** 서울 요청일 기준 계정당 수동 생성 요청 수(실패 포함). */
 export const STORY_MANUAL_DAILY_MAX = 3;
+/** AI 이야기 한 환경의 월 비용 상한(2026-12-23 사용자 결정, $50). 단위는 백만분의 1달러다. */
+export const STORY_MONTHLY_BUDGET_MICRO_USD = 50_000_000;
 /** 설정 화면 고지문(정책) 버전. 바뀌면 기존 동의는 꺼진 것으로 본다. */
 export const STORY_CONSENT_VERSION = 1;
 
@@ -61,7 +63,9 @@ export type StoryGenerationView =
   | { state: "ready"; autoEnabled: boolean }
   | { state: "queued" | "running"; kind: "manual" | "scheduled" }
   | { state: "failed"; failure: StoryJobFailure; canRetry: boolean }
-  | { state: "limited" };
+  | { state: "limited" }
+  /** 이번 달 전체 AI 비용 상한에 닿았다. 서울 기준 다음 달 1일에 저절로 풀린다. */
+  | { state: "month_full" };
 
 export type StoryAiSettingsView = { manualEnabled: boolean; autoEnabled: boolean; reflectionTime: string };
 
@@ -75,7 +79,8 @@ export type StoryRequestError =
   | "invalid_input"
   | "already_current"
   | "busy"
-  | "limited";
+  | "limited"
+  | "month_full";
 
 // ---------------------------------------------------------------- 직접 수정·재생성(PLAN_story-edit-regenerate §2·§3)
 

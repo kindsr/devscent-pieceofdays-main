@@ -95,7 +95,7 @@ export async function runPhotoCleanup(limit = 1): Promise<{ processed: number; d
   assert.equal(result.stderr, "", "successful cleanup has no stderr");
   assert.equal(result.stdout.trim().split(/\r?\n/).length, 1, "one stats JSON line only");
   const stats = JSON.parse(result.stdout) as { processed: number; deleted: number; failed: number; busy: number };
-  assert.deepEqual(Object.keys(stats).sort(), ["busy", "deleted", "failed", "processed"]);
+  assert.deepEqual(Object.keys(stats).sort(), ["accountsFailed", "accountsPurged", "busy", "deleted", "failed", "processed"]);
   for (const count of Object.values(stats)) assert.ok(Number.isSafeInteger(count) && count >= 0);
   assert.ok(stats.processed <= limit, "bounded CLI batch");
   return stats;
