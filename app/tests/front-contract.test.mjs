@@ -497,7 +497,7 @@ test("07 fake HTTPS provider configuration: real login/assets/links, no-store an
   const login = await h.frontRequest("/login");
   assert.equal(login.status, 200);
   const text = login.body.toString();
-  for (const value of ["/auth/google/start", "/auth/kakao/start", 'href="/try/"', 'href="/status/"']) assert.ok(text.includes(value), value);
+  for (const value of ["/auth/google/start", "/auth/kakao/start", 'href="/try/"']) assert.ok(text.includes(value), value);
   for (const sample of ["창문을 열었더니", "엄마와 20분 통화", "은행나무 길이 반쯤", "ci-google-not-a-secret", "ci-kakao-not-a-secret"]) assert.ok(!text.includes(sample));
   noStore(login);
   noClear(login);

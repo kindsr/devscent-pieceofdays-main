@@ -28,8 +28,9 @@ export const AUTH_TEXT = {
   login: "로그인",
   cancel: "취소",
   tryLink: "브라우저 기록장",
-  statusLink: "개발 현황",
   tryNote: "체험판 기록은 이 브라우저에만 있고 계정으로 옮겨지지 않아요. 설정에서 내려받아 두세요.",
+  termsLink: "이용약관",
+  privacyLink: "개인정보 처리방침",
 } as const;
 
 /** /login?error=… (§6.3). error는 오류 테두리를 쓴다. */
@@ -38,6 +39,7 @@ export const LOGIN_ERRORS: Readonly<Record<string, string>> = Object.freeze({
   failed: "로그인하지 못했어요. 잠시 뒤 다시 시도해 주세요.",
   expired: "확인 시간이 지났어요. 처음부터 다시 로그인해 주세요.",
   purge_due: "복구 기간이 지나 이 계정을 되돌릴 수 없어요.",
+  signup_closed: "지금은 준비한 자리가 모두 찼어요. 자리를 늘리면 다시 가입할 수 있어요. 이미 가입한 계정은 그대로 로그인할 수 있어요.",
 });
 
 /** /login?notice=… (§6.3). */

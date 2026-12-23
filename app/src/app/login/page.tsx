@@ -4,6 +4,7 @@ import { parseReturnTo } from "@/server/auth/return-to";
 import { getViewer } from "@/server/context";
 import { AUTH_TEXT, LOGIN_ERRORS, LOGIN_NOTICES, allowListed } from "@/shared/auth-messages";
 import { AuthProviderForms } from "@/ui/d/AuthProviderForms";
+import { LegalLinks } from "@/ui/d/LegalLinks";
 import { TrialLinks } from "@/ui/d/TrialLinks";
 
 export const dynamic = "force-dynamic";
@@ -25,7 +26,9 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
       <header className="board-head">
         <h1 tabIndex={-1}>{AUTH_TEXT.loginTitle}</h1>
       </header>
-      <p className="auth-lead">사진과 메모로 하루를 남기고 돌아보는 기록장이에요.</p>
+      <p className="auth-lead">
+        사진과 메모로 하루를 남기고 돌아보는 기록장이에요. 원하면 AI가 그날의 조각을 짧은 글로 정리해 줘요. 기록은 나만 볼 수 있고 무료예요.
+      </p>
       <div className="auth-body">
         {error ? (
           <section className="notice is-error" role="status" aria-live="polite">
@@ -38,13 +41,17 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
           </section>
         ) : null}
         {providers.length > 0 ? (
-          <AuthProviderForms providers={providers} returnTo={returnTo} />
+          <>
+            <p className="hint">처음이라면 아래 버튼으로 바로 가입돼요.</p>
+            <AuthProviderForms providers={providers} returnTo={returnTo} />
+          </>
         ) : (
           <section className="notice" aria-labelledby="nc-h">
             <h2 id="nc-h">{AUTH_TEXT.unavailable}</h2>
           </section>
         )}
         <TrialLinks />
+        <LegalLinks />
       </div>
     </div>
   );
