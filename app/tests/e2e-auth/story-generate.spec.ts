@@ -11,7 +11,7 @@ import { AUTH_BASE, E2E_ENV, TEXT, WIDTHS, expectLayoutOk } from "./support";
 import { DIARY_TEXT, addDays, momentsOf, signIn, statusWith, topAdd, type Account } from "./diary-support";
 
 const STORY = "AI 하루 이야기";
-const UNAVAILABLE = /AI 하루 이야기는 아직 준비 중이에요/;
+const OFF = "AI 하루 이야기를 켜면 남긴 조각으로 하루를 글로 정리해 줘요.";
 const MAKE = "AI 이야기 만들기";
 const MAKING = /만드는 중이에요/;
 const PHOTO_FAILED = /사진을 읽지 못해 만들지 못했어요/;
@@ -148,9 +148,9 @@ test("explicit manual consent enables one real queued job from the date screen; 
     const date = await createMemo(page, account, first);
     const path = `/days/${date}`;
 
-    // 미동의: 기존 준비 중 문구 + 버튼 0 + AI 설정 링크 1(기존 정확 /settings 링크 1은 그대로).
+    // 미동의: 켜는 방법 안내 + 버튼 0 + AI 설정 링크 1(기존 정확 /settings 링크 1은 그대로).
     await page.goto(path);
-    await expect(story(page)).toContainText(UNAVAILABLE);
+    await expect(story(page)).toContainText(OFF);
     await expect(story(page).getByRole("button"), "no generate button without consent").toHaveCount(0);
     await expect(story(page).getByRole("link", { name: "AI 이야기 설정", exact: true })).toHaveAttribute("href", "/settings#story-ai");
     await expect(story(page).locator('a[href="/settings"]'), "the existing reflection-time settings link stays single").toHaveCount(1);

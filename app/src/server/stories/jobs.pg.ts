@@ -5,6 +5,8 @@
  * - job의 gen·동의 version/revision은 enqueue 때 snapshot이며 app이 바꿀 수 없다. claim·송신 직전·완료에서 같아야 하고
  *   달라지면 새 값으로 구제하지 않고 실패로 닫는다. 자동 재시도·재큐잉은 0이다.
  * - 사용량 원장은 송신 직전에 'sent'로 남기고, 완료 결과와 무관하게 실측 usage(settled)·불명(unknown)·미송신(not_sent)으로 정산한다.
+ * - 월 비용 상한(이 환경 전체, 서울 월)은 요청·enqueue·claim에서 미리 보고 송신 직전에 최종 판정한다. 상한 때문에 닫은 job은
+ *   skipped + 'unavailable'이다(다른 skipped는 no_input·already_current뿐). 사용자 잘못이나 생성 실패로 보이지 않는다.
  * - 외부 I/O(사진 읽기·HTTP)는 이 파일 밖에서 하며, 여기의 트랜잭션은 그동안 열려 있지 않다.
  * - 같은 입력 재생성(PLAN_story-edit-regenerate §2)은 base_version(요청 때 최신 version)을 가진 manual job이다.
  *   claim·송신 직전·완료에서 최신 version이 base이고 그 revision이 실제 입력 v1과 같아야 하며, 아니면 input_changed로 닫는다.
@@ -18,7 +20,11 @@ import type { Result } from "../result";
 import { parseLocalDate, seoulLocalDate } from "@/shared/local-date";
 import {
   STORY_CONSENT_VERSION,
+  STORY_INPUT_MAX_BYTES,
   STORY_MANUAL_DAILY_MAX,
+  STORY_MONTHLY_BUDGET_MICRO_USD,
+  STORY_PHOTO_MAX,
+  STORY_PHOTO_SIDE,
   type StoryGenerationView,
   type StoryJobFailure,
   type StoryRequestError,
@@ -44,6 +50,37 @@ const FAILURES: readonly string[] = [
 const LEASE = "interval '3 minutes'";
 /** 서울 기준 그 날 0시(timestamptz). 요청일 수 집계의 하한이다. */
 const SEOUL_DAY_START = "(($1::date)::timestamp AT TIME ZONE 'Asia/Seoul')";
+
+// ---------------------------------------------------------------- 월 비용 상한
+
+// claude-sonnet-5-5 공식가(2026-12-23 확인): 입력 $2, 출력 $10 / 100만 토큰. 토큰당 백만분의 1달러로 정수만 쓴다.
+const INPUT_MICRO_USD = 2;
+const OUTPUT_MICRO_USD = 10;
+/** 고정 지시문·사진 번호·요청 틀의 넉넉한 byte 상한. */
+export const STORY_PROMPT_MAX_BYTES = 8 * 1024;
+/**
+ * 1건의 최대 입력 토큰. 토큰 하나는 1 byte 이상이므로 글은 byte 수로 세고, 사진은 28px 조각 하나가 1토큰이다(공식 vision 문서).
+ * 48 KiB 자료 + 8 KiB 지시문 + 512px 사진 30장(장당 19×19).
+ */
+const CALL_MAX_INPUT_TOKENS = STORY_INPUT_MAX_BYTES + STORY_PROMPT_MAX_BYTES + STORY_PHOTO_MAX * Math.ceil(STORY_PHOTO_SIDE / 28) ** 2;
+/** claude-core의 max_tokens와 같다(생각 토큰 포함 상한). */
+export const STORY_CALL_MAX_OUTPUT_TOKENS = 2048;
+/** 1건의 최대 비용(약 $0.157). 실제 사용량을 모르는 sent·unknown도 이 값으로 센다. */
+export const STORY_CALL_MAX_MICRO_USD = CALL_MAX_INPUT_TOKENS * INPUT_MICRO_USD + STORY_CALL_MAX_OUTPUT_TOKENS * OUTPUT_MICRO_USD;
+/** 송신 직전 판정과 'sent' 기록을 한 줄로 세우는 트랜잭션 advisory lock 키. 가입 상한 키와 다르다. */
+const BUDGET_LOCK_KEY = 7_063_100_002;
+const SEOUL_MONTH = "date_trunc('month', clock_timestamp() AT TIME ZONE 'Asia/Seoul')::date";
+
+/** 이번 서울 월의 합계에 최대 1건을 더하면 상한을 넘는지. */
+async function monthFull(db: Pick<Db, "query">): Promise<boolean> {
+  const r = await db.query<{ is_full: boolean }>(
+    `SELECT COALESCE(sum(CASE state WHEN 'settled' THEN input_tokens::bigint * ${INPUT_MICRO_USD} + output_tokens::bigint * ${OUTPUT_MICRO_USD}
+                                    WHEN 'not_sent' THEN 0 ELSE $1::bigint END), 0) + $1::bigint > $2::bigint AS is_full
+       FROM pod.story_usage WHERE usage_month = ${SEOUL_MONTH}`,
+    [STORY_CALL_MAX_MICRO_USD, STORY_MONTHLY_BUDGET_MICRO_USD],
+  );
+  return r.rows[0]!.is_full;
+}
 
 type UserRow = { status: string; gen: string };
 type SettingsRow = { consent_version: number; consent_revision: string; manual_enabled: boolean; auto_enabled: boolean };
@@ -96,6 +133,7 @@ export async function requestManualStory(
       if (settings === null || settings.consent_version !== STORY_CONSENT_VERSION || !settings.manual_enabled) {
         return { ok: false, error: "consent_missing" };
       }
+      if (await monthFull(tx)) return { ok: false, error: "month_full" };
       // 서울 요청일의 수동 요청 수(실패 포함). created_at은 DB 시각이므로 하한만 둔다.
       const count = await tx.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM pod.story_jobs
@@ -151,6 +189,7 @@ export async function readStoryGeneration(
   if (latest && (latest.state === "queued" || latest.state === "running")) {
     return { state: latest.state as "queued" | "running", kind: latest.kind };
   }
+  if ((manualEnabled || autoEnabled) && await monthFull(db)) return { state: "month_full" };
   const count = (await db.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM pod.story_jobs
       WHERE user_id = $1::uuid AND kind = 'manual'
@@ -190,10 +229,12 @@ export async function expireStoryLeases(db: Db): Promise<number> {
  * 회고 시각(설정이 없으면 20:00)이 지난 자동 동의 계정에 서울 하루 1회 job을 넣는다. now는 시험 주입용이다.
  * 대상 users 행을 id 순서로 먼저 잠근 뒤 넣는다(users → job). 잠금 없이 넣으면 수동 요청(users FOR UPDATE 뒤 insert)과
  * 고유 index 대기·FK KEY SHARE 대기가 엇갈려 교착할 수 있다.
+ * 이번 달 비용 상한에 닿았으면 넣지 않는다.
  */
 export async function enqueueDueStories(db: Db, opts?: { now?: Date }): Promise<number> {
   const now = opts?.now;
   if (now !== undefined && (!(now instanceof Date) || Number.isNaN(now.getTime()))) throw new Error("enqueueDueStories: invalid now");
+  if (await monthFull(db)) return 0;
   const r = await db.query(
     `WITH clock AS (SELECT (COALESCE($2::timestamptz, clock_timestamp()) AT TIME ZONE 'Asia/Seoul') AS ts),
      due AS (
@@ -224,13 +265,14 @@ type JobRow = {
   auth_generation: string; consent_version: number; consent_revision: string; base_version: number | null;
 };
 
+/** 직접 만들기(manual)를 자동보다 먼저, 같은 종류 안에서는 먼저 들어온 순서로 고른다. */
 export async function claimStoryJob(db: Db): Promise<
   | { kind: "none" }
   | { kind: "skipped" | "failed"; jobId: string }
   | { kind: "claimed"; job: ClaimedStoryJob }
 > {
   const candidate = (await db.query<{ id: string; user_id: string }>(
-    "SELECT id::text AS id, user_id::text AS user_id FROM pod.story_jobs WHERE state = 'queued' ORDER BY created_at, id LIMIT 1",
+    "SELECT id::text AS id, user_id::text AS user_id FROM pod.story_jobs WHERE state = 'queued' ORDER BY (kind = 'manual') DESC, created_at, id LIMIT 1",
   )).rows[0];
   if (!candidate) return { kind: "none" };
   return withTransaction(db, async (tx) => {
@@ -251,6 +293,7 @@ export async function claimStoryJob(db: Db): Promise<
     const consentRevision = Number(job.consent_revision);
     if (!userActive(user, gen)) return close("failed", "not_signed_in");
     if (job.consent_version !== STORY_CONSENT_VERSION || !consentHolds(settings, job.kind, consentRevision)) return close("failed", "consent_missing");
+    if (await monthFull(tx)) return close("skipped", "unavailable");
     const input = await captureStoryInputV2(tx, job.user_id, job.local_date);
     if (!input.ok) {
       if (input.error === "no_input") return close("skipped", "no_input");
@@ -283,12 +326,12 @@ export async function claimStoryJob(db: Db): Promise<
 
 // ---------------------------------------------------------------- 송신 직전 fence
 
-/** 사진 준비 뒤·HTTP 직전에 계정·동의·lease·입력을 다시 확인하고 사용량 'sent'를 남긴다. 거부하면 job을 닫고 송신하지 않는다. */
+/** 사진 준비 뒤·HTTP 직전에 계정·동의·lease·입력을 다시 확인하고 월 비용 상한을 최종 판정한 뒤 사용량 'sent'를 남긴다. 거부하면 job을 닫고 송신하지 않는다. */
 export async function markStorySent(
   db: Db,
   job: ClaimedStoryJob,
   model: string,
-): Promise<{ ok: true } | { ok: false; error: "not_signed_in" | "consent_missing" | "input_changed" | "lease_expired" }> {
+): Promise<{ ok: true } | { ok: false; error: "not_signed_in" | "consent_missing" | "input_changed" | "lease_expired" | "month_full" }> {
   return withTransaction(db, async (tx) => {
     const user = await lockUser(tx, job.userId);
     const settings = await readSettings(tx, job.userId);
@@ -297,7 +340,7 @@ export async function markStorySent(
         WHERE id = $1::uuid AND lease_token = $2::uuid AND state = 'running' FOR UPDATE`,
       [job.id, job.leaseToken],
     )).rows[0];
-    let error: "not_signed_in" | "consent_missing" | "input_changed" | "lease_expired" | null = null;
+    let error: "not_signed_in" | "consent_missing" | "input_changed" | "lease_expired" | "month_full" | null = null;
     if (!userActive(user, job.gen)) error = "not_signed_in";
     else if (!consentHolds(settings, job.kind, job.consentRevision)) error = "consent_missing";
     else if (!lease?.live) error = "lease_expired";
@@ -306,17 +349,22 @@ export async function markStorySent(
       if (!input.ok || input.value.revision !== job.input.revision) error = "input_changed";
       else if (isVersion(job.baseVersion) && !(await baseHolds(tx, job.userId, job.date, job.baseVersion, input.value.revisionV1))) error = "input_changed";
     }
+    if (error === null) {
+      // 동시에 보내려는 다른 worker의 'sent'까지 합계에 들어오도록 COMMIT까지 한 건씩 판정한다.
+      await tx.query("SELECT pg_advisory_xact_lock($1::bigint)", [BUDGET_LOCK_KEY]);
+      if (await monthFull(tx)) error = "month_full";
+    }
     if (error !== null) {
       await tx.query(
-        `UPDATE pod.story_jobs SET state = 'failed', error = $3, lease_token = NULL, lease_until = NULL, updated_at = now()
+        `UPDATE pod.story_jobs SET state = $4, error = $3, lease_token = NULL, lease_until = NULL, updated_at = now()
           WHERE id = $1::uuid AND lease_token = $2::uuid AND state = 'running'`,
-        [job.id, job.leaseToken, error],
+        [job.id, job.leaseToken, error === "month_full" ? "unavailable" : error, error === "month_full" ? "skipped" : "failed"],
       );
       return { ok: false, error } as const;
     }
     await tx.query(
       `INSERT INTO pod.story_usage (job_id, usage_month, model, state)
-       VALUES ($1::uuid, date_trunc('month', clock_timestamp() AT TIME ZONE 'Asia/Seoul')::date, $2, 'sent')`,
+       VALUES ($1::uuid, ${SEOUL_MONTH}, $2, 'sent')`,
       [job.id, model],
     );
     return { ok: true } as const;
