@@ -1,8 +1,8 @@
-/** 별도 purge 자격으로 한 batch만 실행한다. 스케줄/SET ROLE/meta 직접 조회는 하지 않는다. */
+/** 별도 purge 자격으로 기한 지난 탈퇴 계정 삭제와 사진 정리를 한 batch만 실행한다. 스케줄/SET ROLE/meta 직접 조회는 하지 않는다. */
 import pg from "pg";
 import { parsePhotoConfig } from "./config-core.mjs";
 import { createS3BlobStore } from "./blob-store.s3-core.mjs";
-import { cleanupPhotos } from "./cleanup-core.mjs";
+import { cleanupAccountsAndPhotos } from "./cleanup-core.mjs";
 
 async function main(argv) {
   let db;
@@ -18,7 +18,7 @@ async function main(argv) {
     db = new pg.Pool({ connectionString: url, max: 1, idleTimeoutMillis: 0, connectionTimeoutMillis: 5000, application_name: "pod-photo-cleanup" });
     db.on("error", () => undefined);
     blobs = createS3BlobStore(config.value);
-    stats = await cleanupPhotos(db, blobs, { limit });
+    stats = await cleanupAccountsAndPhotos(db, blobs, { limit });
   } catch {
     console.error("photo-cleanup: unavailable");
     return 1;

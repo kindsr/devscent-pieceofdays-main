@@ -13,7 +13,7 @@ import { APP_DIR } from "./auth-b1-support";
 
 type Sink = { write: (text: string) => unknown };
 type RequestFn = (url: string, init: RequestInit) => Promise<Response>;
-type Run = (deps: { env: Record<string, string | undefined>; request: RequestFn; stdout: Sink; stderr: Sink }) => Promise<0 | 1>;
+type Run = (deps: { env: Record<string, string | undefined>; request: RequestFn; stdout: Sink; stderr: Sink; now?: () => number }) => Promise<0 | 1>;
 
 const CLI = path.join(APP_DIR, "src", "server", "stories", "worker-cli.mjs");
 const FIXED_URL = "http://127.0.0.1:3000/internal/story-worker";
@@ -59,6 +59,24 @@ function forwardingRequest(port: number, inits: RequestInit[]): RequestFn {
   };
 }
 
+/** 부를 때마다 다음 시각(ms)을 준다. 마지막 값은 되풀이한다. */
+function clock(...times: number[]): () => number {
+  let i = 0;
+  return () => times[Math.min(i++, times.length - 1)]!;
+}
+type Stats = { expired: number; enqueued: number; result: string };
+/** 응답을 순서대로 하나씩 준다. 준비한 것보다 많이 부르면 시험이 실패한다. */
+function replies(...items: (Stats | number)[]) {
+  const signals: unknown[] = [];
+  const request: RequestFn = async (_url, init) => {
+    signals.push(init.signal);
+    const item = items[signals.length - 1];
+    if (item === undefined) throw new Error("unexpected extra call");
+    return typeof item === "number" ? new Response(null, { status: item }) : new Response(JSON.stringify(item), { status: 200 });
+  };
+  return { request, signals };
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -86,7 +104,7 @@ describe("runStoryWorkerCli", () => {
     try {
       const inits: RequestInit[] = [];
       const io = sinks();
-      const code = await run({ env: { POD_STORY_WORKER_TOKEN: TOKEN }, request: forwardingRequest(server.port, inits), ...io });
+      const code = await run({ env: { POD_STORY_WORKER_TOKEN: TOKEN }, request: forwardingRequest(server.port, inits), now: clock(0, 20_000), ...io });
       expect(code).toBe(0);
       expect(io.out.join("")).toBe('{"expired":1,"enqueued":0,"result":"succeeded"}\n');
       expect(io.err.join("")).toBe("");
@@ -172,6 +190,72 @@ describe("runStoryWorkerCli", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(await pending).toBe(1);
     expect(io.err.join("")).toBe(FAIL_LINE);
+  });
+});
+
+describe("runStoryWorkerCli: several jobs in one run", () => {
+  const env = { POD_STORY_WORKER_TOKEN: TOKEN };
+
+  it("keeps calling until none, sums the counts, reports the last processed job and shares one 100 s signal", async () => {
+    const run = await load();
+    const r = replies(
+      { expired: 1, enqueued: 3, result: "succeeded" },
+      { expired: 0, enqueued: 1, result: "skipped" },
+      { expired: 2, enqueued: 0, result: "succeeded" },
+      { expired: 0, enqueued: 0, result: "none" },
+    );
+    const io = sinks();
+    expect(await run({ env, request: r.request, now: clock(0, 100), ...io })).toBe(0);
+    expect(io.out).toEqual(['{"expired":3,"enqueued":4,"result":"succeeded"}\n']);
+    expect(io.err).toEqual([]);
+    expect(r.signals).toHaveLength(4);
+    expect(new Set(r.signals).size, "one deadline for the whole run").toBe(1);
+  });
+
+  it("stops the round after a failed job so an outage cannot burn through the queue and the budget", async () => {
+    const run = await load();
+    const r = replies(
+      { expired: 0, enqueued: 5, result: "succeeded" },
+      { expired: 0, enqueued: 0, result: "failed" },
+      { expired: 0, enqueued: 0, result: "succeeded" },
+    );
+    const io = sinks();
+    expect(await run({ env, request: r.request, now: clock(0, 100), ...io })).toBe(0);
+    expect(r.signals).toHaveLength(2);
+    expect(io.out).toEqual(['{"expired":0,"enqueued":5,"result":"failed"}\n']);
+  });
+
+  it("stops after one call for none or closed", async () => {
+    const run = await load();
+    for (const result of ["none", "closed"]) {
+      const r = replies({ expired: 1, enqueued: 0, result });
+      const io = sinks();
+      expect(await run({ env, request: r.request, now: clock(0), ...io })).toBe(0);
+      expect(io.out).toEqual([`{"expired":1,"enqueued":0,"result":"${result}"}\n`]);
+      expect(r.signals).toHaveLength(1);
+    }
+  });
+
+  it("starts another call at 19.999 s but not at 20 s", async () => {
+    const run = await load();
+    const job = { expired: 0, enqueued: 0, result: "succeeded" };
+    const r = replies(job, job);
+    const io = sinks();
+    expect(await run({ env, request: r.request, now: clock(5_000, 24_999, 25_000), ...io })).toBe(0);
+    expect(r.signals).toHaveLength(2);
+    expect(io.out).toEqual(['{"expired":0,"enqueued":0,"result":"succeeded"}\n']);
+  });
+
+  it("reports failure without stdout when a later call fails after a processed job", async () => {
+    const run = await load();
+    for (const bad of [503, { expired: 0, enqueued: 0, result: "other" }]) {
+      const r = replies({ expired: 0, enqueued: 0, result: "succeeded" }, bad);
+      const io = sinks();
+      expect(await run({ env, request: r.request, now: clock(0), ...io })).toBe(1);
+      expect(io.out).toEqual([]);
+      expect(io.err).toEqual([FAIL_LINE]);
+      expect(r.signals).toHaveLength(2);
+    }
   });
 });
 
