@@ -136,7 +136,7 @@ export async function handleCallback(
       return status(503, [F, S, R]);
     }
   }
-  return redirect(s, "/login?error=purge_due", [F, S, R]);
+  return redirect(s, outcome.kind === "signup_closed" ? "/login?error=signup_closed" : "/login?error=purge_due", [F, S, R]);
 }
 
 /** POST /auth/logout */

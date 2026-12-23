@@ -46,7 +46,7 @@ type Api = {
   storyRevisionV2: (date: string, refs: readonly { id: string; version: number; photoSha256: string | null }[]) => string;
   captureStoryInputV2: (db: pg.Pool, userId: string, date: string) => Promise<Result<InputV2, string>>;
   storyRevision: (date: string, refs: readonly { id: string; version: number }[]) => string;
-  requestManualStory: (db: pg.Pool, subject: Subject, date: string, opts?: { now?: () => Date }) => Promise<Result<{ jobId: string }, string>>;
+  requestManualStory: (db: pg.Pool, subject: Subject, date: string, opts?: { now?: () => Date; expectedStoryVersion?: unknown }) => Promise<Result<{ jobId: string }, string>>;
   readStoryGeneration: (db: pg.Pool, userId: string, date: string, keyReady: boolean) => Promise<View>;
   expireStoryLeases: (db: pg.Pool) => Promise<number>;
   enqueueDueStories: (db: pg.Pool, opts?: { now?: Date }) => Promise<number>;
@@ -823,6 +823,105 @@ describe("runOneStoryJob", () => {
       expect((await usage(db)).find((u) => u.job_id === purged.jobId), "anonymous usage survives the purge").toMatchObject({ state: "settled", input_tokens: 2100, output_tokens: 180 });
     });
   }, 240_000);
+});
+
+// ---------------------------------------------------------------- 월 비용 상한($50)·직접 만들기 우선
+
+describe("monthly AI budget and manual-first order", () => {
+  // 1건 최대 156,828 µ$. 합계가 정확히 상한 − 1건이면 아직 되고, 입력 1토큰(2 µ$)이라도 더 쓰면 막힌다.
+  const LAST_ROOM_INPUT = (50_000_000 - 156_828) / 2;
+  const spend = (db: DisposableDatabase, input: number, month?: string) => owner(db, async (c) => {
+    await c.query("INSERT INTO pod.story_usage (job_id, usage_month, model, state, input_tokens, output_tokens, settled_at) VALUES ($1, $2::date, $3, 'settled', $4, 0, now())",
+      [randomUUID(), month ?? await dbMonth(db), MODEL, input]);
+  });
+
+  it("refuses requests, regeneration and enqueue past the limit, shows month_full, and opens again in another month", async () => {
+    await withJobs("budgetgate", async (api, pool, db) => {
+      const s = await newUser(db);
+      await seedMoment(db, s.userId, `${DAY}T09:00:00+09:00`, "ci-only 메모");
+      await consent(api, pool, s, true, true);
+      await owner(db, (c) => c.query("UPDATE pod.story_ai_settings SET auto_enabled_at = '2026-11-01T00:00:00+09:00' WHERE user_id = $1", [s.userId]));
+      await owner(db, async (c) => { await c.query("INSERT INTO pod.story_usage (job_id, usage_month, model, state, settled_at) SELECT gen_random_uuid(), $1::date, $2, 'not_sent', now() FROM generate_series(1, 400)", [await dbMonth(db), MODEL]); });
+      await spend(db, 25_000_000, "2020-01-01");
+      await spend(db, LAST_ROOM_INPUT);
+      expect(await api.readStoryGeneration(pool, s.userId, DAY, true), "exactly one more call fits").toEqual({ state: "ready", autoEnabled: true });
+      await spend(db, 1);
+      expect(await api.readStoryGeneration(pool, s.userId, DAY, true)).toEqual({ state: "month_full" });
+      expect(await api.requestManualStory(pool, s, DAY, { now: NOW })).toEqual({ ok: false, error: "month_full" });
+      expect(await api.requestManualStory(pool, s, DAY, { now: NOW, expectedStoryVersion: 1 })).toEqual({ ok: false, error: "month_full" });
+      expect(await api.enqueueDueStories(pool, { now: NOW() })).toBe(0);
+      expect(await jobs(db)).toEqual([]);
+      const off = await newUser(db);
+      expect(await api.readStoryGeneration(pool, off.userId, DAY, true), "a user who never turned it on still sees off").toMatchObject({ state: "off" });
+      await owner(db, (c) => c.query("UPDATE pod.story_usage SET usage_month = '2020-02-01'"));
+      expect(await api.enqueueDueStories(pool, { now: NOW() }), "a month without usage is open").toBe(1);
+    });
+  }, 90_000);
+
+  it("counts every sent and unknown row as one maximum call", async () => {
+    await withJobs("budgetunknown", async (api, pool, db) => {
+      const s = await newUser(db);
+      await consent(api, pool, s, true);
+      const month = await dbMonth(db);
+      // 318건 × 156,828 + 1건 = 50,028,132 µ$ > $50. 317건이면 아직 된다.
+      await owner(db, (c) => c.query(
+        `INSERT INTO pod.story_usage (job_id, usage_month, model, state, settled_at)
+         SELECT gen_random_uuid(), $1::date, $2, CASE WHEN g % 2 = 0 THEN 'sent' ELSE 'unknown' END, CASE WHEN g % 2 = 0 THEN NULL ELSE now() END FROM generate_series(1, 317) g`, [month, MODEL]));
+      expect(await api.readStoryGeneration(pool, s.userId, DAY, true)).toEqual({ state: "ready", autoEnabled: false });
+      await owner(db, (c) => c.query("INSERT INTO pod.story_usage (job_id, usage_month, model, state) VALUES ($1, $2::date, $3, 'sent')", [randomUUID(), month, MODEL]));
+      expect(await api.readStoryGeneration(pool, s.userId, DAY, true)).toEqual({ state: "month_full" });
+    });
+  }, 90_000);
+
+  it("closes a waiting job without sending, both at claim and right before the request, and never shows it as a failure", async () => {
+    await withJobs("budgetsend", async (api, pool, db) => {
+      for (const when of ["claim", "send"] as const) {
+        await owner(db, (c) => c.query("DELETE FROM pod.story_usage"));
+        const d = await manualDay(api, pool, db);
+        let spent = false;
+        const fill = async () => { if (!spent) { spent = true; await spend(db, LAST_ROOM_INPUT + 1); } };
+        if (when === "claim") await fill();
+        const memory = memoryBlobs(d.store, fill);
+        const f = mockFetch(() => json200(claudeMessage()));
+        expect(await api.runOneStoryJob({ db: pool, blobs: memory.blobs, claude: CLAUDE, fetch: f.fn }), when).toEqual({ expired: 0, enqueued: 0, result: "skipped" });
+        expect(f.fn, `${when}: no HTTP`).not.toHaveBeenCalled();
+        expect(memory.calls.length > 0, `${when}: photos are read only when the job was claimed`).toBe(when === "send");
+        expect((await jobs(db, d.s.userId))[0], when).toMatchObject({ state: "skipped", error: "unavailable", lease_token: null, lease_until: null });
+        expect((await usage(db)).filter((u) => u.job_id === d.jobId), `${when}: no usage row`).toEqual([]);
+        expect(await api.readStoryGeneration(pool, d.s.userId, DAY, true), when).toEqual({ state: "month_full" });
+      }
+    });
+  }, 120_000);
+
+  it("lets only one of two concurrent sends take the last room", async () => {
+    await withJobs("budgetrace", async (api, pool, db) => {
+      await manualDay(api, pool, db);
+      await manualDay(api, pool, db);
+      const claims = [await api.claimStoryJob(pool), await api.claimStoryJob(pool)];
+      await spend(db, LAST_ROOM_INPUT);
+      const other = openAppPool(db, 1);
+      const marks = await Promise.all(claims.map((claim, i) => {
+        if (claim.kind !== "claimed") throw new Error("expected a claim");
+        return api.markStorySent(i === 0 ? pool : other, claim.job, MODEL);
+      }));
+      expect(marks.filter((m) => m.ok)).toHaveLength(1);
+      expect(marks.find((m) => !m.ok)).toEqual({ ok: false, error: "month_full" });
+      expect((await usage(db)).filter((u) => u.state === "sent")).toHaveLength(1);
+    });
+  }, 90_000);
+
+  it("claims a manual request before an older scheduled job", async () => {
+    await withJobs("jobsmanualfirst", async (api, pool, db) => {
+      const auto = await newUser(db);
+      await seedMoment(db, auto.userId, `${DAY}T08:00:00+09:00`, "ci-only 자동");
+      await consent(api, pool, auto, false, true);
+      await owner(db, (c) => c.query(
+        "INSERT INTO pod.story_jobs (user_id, local_date, kind, state, auth_generation, consent_version, consent_revision, created_at) VALUES ($1, $2, 'scheduled', 'queued', 1, 1, 1, now() - interval '1 hour')", [auto.userId, DAY]));
+      const { jobId } = await manualDay(api, pool, db);
+      expect(await api.claimStoryJob(pool)).toMatchObject({ kind: "claimed", job: { id: jobId, kind: "manual" } });
+      expect(await api.claimStoryJob(pool)).toMatchObject({ kind: "claimed", job: { userId: auto.userId, kind: "scheduled" } });
+    });
+  }, 90_000);
 });
 
 // ---------------------------------------------------------------- lease 만료·잠금 순서

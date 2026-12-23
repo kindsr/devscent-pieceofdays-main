@@ -808,6 +808,35 @@ describe("handleCallback after verification (§6.3 callback ⑥~⑧)", () => {
   }, CASE_TIMEOUT);
 });
 
+describe("callback at the signup limit", () => {
+  it("a new identity → 303 /login?error=signup_closed with F− S− R− and no new rows; an existing user still signs in", async () => {
+    const h = await loadHandlers();
+    await withAppPool(async (pool, db) => {
+      const known = subject("limit-known");
+      await seedUser(env, db, [{ provider: "google", subject: known }], { granted: true });
+      // 이 파일의 DB는 여러 사례가 함께 쓰므로 채운 사용자는 끝에서 지운다.
+      const filler = await withOwner(env, db, async (c) => (await c.query<{ id: string }>(
+        "INSERT INTO pod.users (auth_generation) SELECT 1 FROM generate_series(1, 100 - (SELECT count(*)::int FROM pod.users)) RETURNING id::text AS id")).rows.map((r) => r.id));
+      try {
+        await withCtx(async (c) => {
+          const before = await totals(env, db);
+          expect(before.users).toBe(100);
+          const l = await login(h, c, "google", subject("limit-new"));
+          const r = await h.handleCallback(c.authR, () => pool, "google", l.query, { flow: l.flow });
+          expectRedirect(r, c.base, "/login?error=signup_closed", "signup closed");
+          expectCookies(r, c.auth.session, "F- S- R-", "signup closed");
+          expect(await totals(env, db)).toEqual(before);
+          const l2 = await login(h, c, "google", known);
+          const r2 = await h.handleCallback(c.authR, () => pool, "google", l2.query, { flow: l2.flow });
+          expectRedirect(r2, c.base, "/", "existing user at the limit");
+        });
+      } finally {
+        await withOwner(env, db, (c) => c.query("DELETE FROM pod.users WHERE id = ANY($1::uuid[])", [filler]));
+      }
+    });
+  }, CASE_TIMEOUT);
+});
+
 describe("callback replay and concurrency (§6.4)", () => {
   it("same code twice concurrently: one-time provider code → exactly one S+ and ledger 1; reuse-allowed provider → both succeed for the same user, ledger 1", async () => {
     const h = await loadHandlers();

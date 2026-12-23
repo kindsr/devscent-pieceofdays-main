@@ -34,6 +34,7 @@ const REGEN_TEXT: Partial<Record<StoryRegenerationActionError, string>> = {
   busy: "이미 이야기를 만드는 중이에요. 잠시 뒤 새로고침해서 확인해 주세요.",
   already_current: "이 이야기는 이미 다시 만들고 있거나 만들었어요. 새로고침해서 확인해 주세요.",
   limited: "오늘은 더 만들 수 없어요. 직접 만들기는 하루 3번까지예요.",
+  month_full: "이번 달 AI 이야기는 모두 사용했어요. 다음 달 1일부터 다시 만들 수 있어요. 기록은 계속 남길 수 있어요.",
   consent_missing: "AI 이야기 설정에서 직접 만들기를 켜야 다시 만들 수 있어요.",
   not_signed_in: "로그인이 끝났어요. 다시 로그인해 주세요.",
 };

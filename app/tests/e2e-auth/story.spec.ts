@@ -14,7 +14,7 @@ import { DIARY_TEXT, dateLabel, escapeRe, momentsOf, serverSeoulToday, signIn, s
 const STORY = "AI 하루 이야기";
 const OUTDATED = /이 이야기를 만든 뒤 조각이 바뀌었어요/;
 const KEPT = /남아 있어요/;
-const UNAVAILABLE = /AI 하루 이야기는 아직 준비 중이에요/;
+const OFF = "AI 하루 이야기를 켜면 남긴 조각으로 하루를 글로 정리해 줘요.";
 const READ_FAILED = /불러오지 못했/;
 
 const dialog = (page: Page) => page.getByRole("dialog");
@@ -294,8 +294,8 @@ test("shows the closed not-ready state with no button, renders an HTML-like body
     const path = `/days/${date}`;
 
     await pa.goto(path);
-    await expect(story(pa), "input without a story shows the real not-ready state").toContainText(UNAVAILABLE);
-    await expect(story(pa).getByRole("button"), "no generate button while generation is unavailable").toHaveCount(0);
+    await expect(story(pa), "input without a story invites a user who has not turned it on").toContainText(OFF);
+    await expect(story(pa).getByRole("button"), "no generate button before consent").toHaveCount(0);
 
     const marker = "ci-only-story-escape-marker";
     const body = `${marker} <b>굵게</b> <img src=x onerror="window.__podStoryXss=1"> <script>window.__podStoryXss=2</script>`;
@@ -304,7 +304,7 @@ test("shows the closed not-ready state with no button, renders an HTML-like body
     await expectStoryBody(pa, body, 3, "escaped body");
     await expect(story(pa).locator("b, img, script"), "no element was created from the story text").toHaveCount(0);
     expect(await pa.evaluate(() => (window as unknown as { __podStoryXss?: number }).__podStoryXss), "no script ran").toBeUndefined();
-    await expect(story(pa)).not.toContainText(UNAVAILABLE);
+    await expect(story(pa)).not.toContainText(OFF);
 
     const bContext = await browser.newContext({ baseURL: AUTH_BASE });
     contexts.push(bContext);

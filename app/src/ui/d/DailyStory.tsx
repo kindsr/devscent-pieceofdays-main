@@ -47,7 +47,7 @@ export function DailyStory({ date, data, reflectionTime, hasMoments, generation 
           <p className="hint">
             {story.edited ? "직접 다듬은 글이에요. " : null}
             {data.state === "current"
-              ? story.edited ? "원본 조각은 아래에 그대로 있어요." : "AI가 이날 조각의 메모로 쓴 글이에요. 원본 조각은 아래에 그대로 있어요."
+              ? story.edited ? "원본 조각은 아래에 그대로 있어요." : "AI가 이날 남긴 조각(메모·사진)으로 쓴 글이에요. 원본 조각은 아래에 그대로 있어요."
               : hasMoments
                 ? "이 이야기를 만든 뒤 조각이 바뀌었어요. 지금 조각과 다를 수 있어요."
                 : "이 날의 조각을 모두 지웠지만, 이전에 만든 이야기는 남아 있어요."}
@@ -68,7 +68,9 @@ export function DailyStory({ date, data, reflectionTime, hasMoments, generation 
             <p className="story-body">{story.body}</p>
           )}
         </>
-      ) : generation && generation.state !== "off" && generation.state !== "unavailable" ? (
+      ) : generation?.state === "off" && !generation.autoEnabled ? (
+        <p className="hint">AI 하루 이야기를 켜면 남긴 조각으로 하루를 글로 정리해 줘요.</p>
+      ) : generation && generation.state !== "unavailable" ? (
         <p className="hint">아직 만든 AI 하루 이야기가 없어요. 남긴 조각은 그대로 저장돼요.</p>
       ) : (
         <p className="hint">AI 하루 이야기는 아직 준비 중이에요. 남긴 조각은 그대로 저장돼요.</p>
@@ -131,6 +133,12 @@ function StoryGeneration({ date, generation, canMake, requestAction }: {
       return (
         <div className="row story-generation">
           <p className="hint">오늘은 더 만들 수 없어요. 내일 다시 만들 수 있어요.</p>
+        </div>
+      );
+    case "month_full":
+      return (
+        <div className="row story-generation">
+          <p className="hint">이번 달 AI 이야기는 모두 사용했어요. 다음 달 1일부터 다시 만들 수 있어요. 기록은 계속 남길 수 있어요.</p>
         </div>
       );
   }

@@ -28,7 +28,8 @@ export type ActiveLoginOutcome = {
 };
 export type PendingLoginOutcome = { kind: "pending_deletion"; userId: string; gen: number; purgeAfter: Date };
 export type PurgeDueLoginOutcome = { kind: "purge_due" };
-export type LoginOutcome = ActiveLoginOutcome | PendingLoginOutcome | PurgeDueLoginOutcome;
+export type SignupClosedLoginOutcome = { kind: "signup_closed" };
+export type LoginOutcome = ActiveLoginOutcome | PendingLoginOutcome | PurgeDueLoginOutcome | SignupClosedLoginOutcome;
 export type CompleteSuccessfulLogin = (
   db: pg.Pool,
   identity: LoginIdentity,
