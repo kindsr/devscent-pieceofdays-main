@@ -8,10 +8,12 @@
  */
 import "server-only";
 import type { DatabaseError } from "pg";
-import type { Db } from "../db/pool";
+import { withTransaction, type Db } from "../db/pool";
 import { isUuid } from "../ids";
 import type { Result } from "../result";
+import { MOMENT_DAY_MAX } from "@/shared/diary";
 import { parseLocalDate, seoulLocalDate } from "@/shared/local-date";
+import { diaryUsage } from "./limits.pg";
 import type { DiaryDay, DiaryMoment, DiaryStore, DiaryWriteStore, MomentRef } from "./store";
 
 const BODY_MAX = 300;
@@ -63,7 +65,7 @@ function groupDays(moments: MomentRow[], summaries: SummaryRow[]): DiaryDay[] {
   return [...days.values()];
 }
 
-export function createPgDiaryStore(db: Pick<Db, "query">, opts: { now?: () => Date } = {}): DiaryStore & DiaryWriteStore {
+export function createPgDiaryStore(db: Db, opts: { now?: () => Date } = {}): DiaryStore & DiaryWriteStore {
   const now = opts.now ?? (() => new Date());
 
   async function momentExists(userId: string, id: string): Promise<boolean> {
@@ -112,26 +114,29 @@ export function createPgDiaryStore(db: Pick<Db, "query">, opts: { now?: () => Da
       return groupDays(moments.rows, summaries.rows);
     },
 
-    async createMoment(userId, body): Promise<Result<MomentRef, "invalid_body" | "not_found">> {
+    async createMoment(userId, body): Promise<Result<MomentRef, "invalid_body" | "not_found" | "limit_reached">> {
       if (!isUuid(userId)) return { ok: false, error: "not_found" };
       const text = body.trim();
       const length = codePoints(text);
       if (length < 1 || length > BODY_MAX) return { ok: false, error: "invalid_body" };
       const occurredAt = now();
-      try {
-        const r = await db.query<{ id: string; version: number }>(
+      const today = seoulLocalDate(occurredAt);
+      // 상한은 사용자 행을 잠근 뒤 센다. 사진 예약(store.pg)도 같은 행을 잠가 동시 저장이 순서대로 판정된다.
+      return withTransaction(db, async (tx) => {
+        const user = await tx.query("SELECT 1 FROM pod.users WHERE id = $1::uuid FOR UPDATE", [userId]);
+        if (user.rowCount !== 1) return { ok: false, error: "not_found" };
+        const usage = await diaryUsage(tx, userId, today);
+        if (usage.moments_today + usage.uploading >= MOMENT_DAY_MAX) return { ok: false, error: "limit_reached" };
+        const r = await tx.query<{ id: string; version: number }>(
           `INSERT INTO pod.diary_moments (user_id, local_date, occurred_at, time_zone, body)
            VALUES ($1::uuid, $2::date, $3::timestamptz, $4, $5)
            RETURNING id::text AS id, version`,
-          [userId, seoulLocalDate(occurredAt), occurredAt.toISOString(), SEOUL, text],
+          [userId, today, occurredAt.toISOString(), SEOUL, text],
         );
         const row = r.rows[0];
         if (!row) throw new Error("createMoment: insert returned no row");
         return { ok: true, value: { id: row.id, version: row.version } };
-      } catch (err) {
-        if (isFkViolation(err)) return { ok: false, error: "not_found" };
-        throw err;
-      }
+      });
     },
 
     async updateMoment(userId, id, expectedVersion, body) {

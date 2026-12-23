@@ -10,7 +10,9 @@ import pg from "pg";
 export type Db = pg.Pool;
 export type Tx = pg.PoolClient;
 
-let appDb: Db | undefined;
+// Next는 route bundle마다 이 모듈을 따로 평가한다. 모듈 변수로 두면 Pool이 여러 개 생겨 역할 연결 한도를 넘는다.
+const APP_DB = Symbol.for("pieceofdays.appDb");
+const shared = globalThis as { [APP_DB]?: Db };
 
 /** 미설정(undefined)만 기존 5다. 설정하면 정규 10진수 1..5만 허용하고, 오류에 원래 값을 싣지 않는다. */
 export function parseDbPoolMax(value: string | undefined): number {
@@ -20,14 +22,18 @@ export function parseDbPoolMax(value: string | undefined): number {
 }
 
 export function getAppDb(): Db {
-  if (appDb) return appDb;
+  const existing = shared[APP_DB];
+  if (existing) return existing;
   const url = process.env.POD_DATABASE_URL;
   if (!url) throw new Error("POD_DATABASE_URL is not set");
   // 연결 예산(PLAN_dev-app-deployment §3·§4, PLAN_production-app-deployment §3): app role limit = Pool max + 단발 readiness 1.
   // dev는 미설정 5(limit 6), 운영은 3(limit 4)이다.
   const max = parseDbPoolMax(process.env.POD_DATABASE_POOL_MAX);
-  appDb = new pg.Pool({ connectionString: url, max, connectionTimeoutMillis: 5000, idleTimeoutMillis: 10000 });
-  return appDb;
+  const db = new pg.Pool({ connectionString: url, max, connectionTimeoutMillis: 5000, idleTimeoutMillis: 10000 });
+  // 끊긴 유휴 연결은 Pool이 스스로 버린다. 받지 않으면 프로세스가 끝나므로 받되, 원문은 출력하지 않는다.
+  db.on("error", () => undefined);
+  shared[APP_DB] = db;
+  return db;
 }
 
 /** Read Committed 트랜잭션 안에서 fn을 실행한다. 성공하면 COMMIT, 실패하면 ROLLBACK 후 원래 오류를 다시 던진다. */

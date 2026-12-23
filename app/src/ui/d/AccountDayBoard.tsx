@@ -4,22 +4,25 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useTransition, type FormEvent } from "react";
 import { createMomentAction, updateMomentAction, deleteMomentAction, saveSummaryAction, type ActionError, type ActionResult } from "@/app/actions/diary";
-import type { DiaryMoment } from "@/shared/diary";
+import { MOMENT_DAY_MAX, type DiaryMoment } from "@/shared/diary";
 import { dateLabel } from "@/shared/local-date";
+import { photoThumbSrc, type PhotoError } from "@/shared/photos";
 import type { DayBoardProps } from "./DayBoard";
+import { PhotoImage } from "./PhotoImage";
 import { PhotoInput } from "./PhotoInput";
+import { PHOTO_FAILURES, isUsablePhoto, uploadPhoto } from "./photo-upload";
 
 type Compose = { mode: "add" } | { mode: "edit" | "delete"; id: string; version: number; time: string };
 type SummaryDraft = { date: string; text: string; version: number | null; missing?: boolean };
 type Latest = { text: string; missing: boolean };
 const NOTE = ["y", "m", "p"] as const;
-const PHOTO_FAILURE = "사진 저장을 확인하지 못했어요. 고른 사진과 메모는 그대로 두었어요. 다시 시도해 주세요.";
 const ERRORS: Record<ActionError, string> = {
   forbidden: "요청을 확인할 수 없어요. 화면을 다시 열고 시도해 주세요.",
   not_signed_in: "다시 로그인해 주세요. 쓰던 글은 그대로 두었어요.",
   unavailable: "저장을 확인하지 못했어요. 쓰던 글은 그대로 두었어요. 다시 불러와 확인해 주세요.",
   conflict: "다른 곳에서 기록이 바뀌었어요. 쓰던 글은 그대로 두었어요.",
   not_found: "기록을 찾을 수 없어요. 다시 불러와 주세요.",
+  limit_reached: `하루에 조각은 ${MOMENT_DAY_MAX}개까지 남길 수 있어요. 쓰던 글은 그대로 두었어요. 필요 없는 조각을 지우거나 내일 다시 남겨 주세요.`,
   invalid_body: "300자 이하로 적어 주세요.",
   invalid_date: "기록할 날짜를 확인해 주세요.",
   invalid_version: "기록을 다시 불러와 주세요.",
@@ -37,7 +40,7 @@ export function AccountDayBoard({ day, isToday, sub, showSettingsLink = false, h
   const [text, setText] = useState("");
   const addDraft = useRef("");
   const [photoFile, setPhotoFile] = useState<File | null>(null);
-  const [photoFailure, setPhotoFailure] = useState("");
+  const [photoFailure, setPhotoFailure] = useState<PhotoError | null>(null);
   const photoRequestId = useRef<string | null>(null);
   const savedPhoto = useRef<{ id: string; version: number } | null>(null);
   const [summaryDraft, setSummaryDraft] = useState<SummaryDraft | null>(null);
@@ -59,7 +62,7 @@ export function AccountDayBoard({ day, isToday, sub, showSettingsLink = false, h
     setCompose({ mode: "add" });
     setText(addDraft.current);
     setError(null);
-    setPhotoFailure("");
+    setPhotoFailure(null);
     setValidation("");
     setLatest(null);
   }, [isToday]);
@@ -105,7 +108,7 @@ export function AccountDayBoard({ day, isToday, sub, showSettingsLink = false, h
         focusAfter.current = "heading";
         setLive("조각을 저장했어요.");
       } else {
-        setPhotoFailure(PHOTO_FAILURE);
+        setPhotoFailure("unavailable");
       }
     }
     if (!reloadRequested.current) return;
@@ -125,7 +128,7 @@ export function AccountDayBoard({ day, isToday, sub, showSettingsLink = false, h
 
   function resetError() {
     setError(null);
-    setPhotoFailure("");
+    setPhotoFailure(null);
     setValidation("");
     setLatest(null);
     setLive("");
@@ -217,32 +220,25 @@ export function AccountDayBoard({ day, isToday, sub, showSettingsLink = false, h
   }
 
   function submitPhoto(file: File) {
-    if (!photosEnabled || busy.current) return;
+    if (!photosEnabled || busy.current || !isUsablePhoto(file)) return;
     busy.current = true;
     setError(null);
-    setPhotoFailure("");
+    setPhotoFailure(null);
     setValidation("");
     setLive("");
     const requestId = photoRequestId.current ?? crypto.randomUUID();
     photoRequestId.current = requestId;
     startTransition(async () => {
       try {
-        const form = new FormData();
-        form.set("photo", file);
-        form.set("memo", text);
-        form.set("requestId", requestId);
-        const response = await fetch("/photos/upload", { method: "POST", body: form, credentials: "same-origin", cache: "no-store", redirect: "error" });
-        const result: unknown = await response.json();
-        if (!response.ok || !result || typeof result !== "object" || !("ok" in result) || result.ok !== true || !("value" in result)
-          || !result.value || typeof result.value !== "object" || !("id" in result.value) || typeof result.value.id !== "string"
-          || !("version" in result.value) || !Number.isSafeInteger(result.value.version)) {
-          setPhotoFailure(PHOTO_FAILURE);
+        const result = await uploadPhoto(file, text, requestId);
+        if (!result.ok) {
+          setPhotoFailure(result.error);
           return;
         }
-        savedPhoto.current = { id: result.value.id, version: result.value.version as number };
+        savedPhoto.current = result.value;
         startTransition(() => router.refresh());
       } catch {
-        setPhotoFailure(PHOTO_FAILURE);
+        setPhotoFailure("unavailable");
       }
     });
   }
@@ -267,7 +263,9 @@ export function AccountDayBoard({ day, isToday, sub, showSettingsLink = false, h
 
   const errorContent = validation || photoFailure || error ? (
     <div className="diary-error">
-      <p className="err" role="alert" id={`account-error-${day.date}`}>{validation || photoFailure || (error && ERRORS[error])}</p>
+      <p className="err" role="alert" id={`account-error-${day.date}`}>{validation || (photoFailure && PHOTO_FAILURES[photoFailure]) || (error && ERRORS[error])}</p>
+      {/* 새 창에서 로그인해야 이 화면의 고른 사진이 남는다. */}
+      {photoFailure === "not_signed_in" ? <a className="text-btn" href="/login" target="_blank" rel="noopener">새 창에서 로그인</a> : null}
       {error === "not_signed_in" ? <Link className="text-btn" href="/login">로그인</Link> : null}
       {error && ["conflict", "unavailable", "not_found", "invalid_version"].includes(error) ? (
         <button className="text-btn" type="button" disabled={pending} onClick={reload}>다시 불러오기</button>
@@ -338,9 +336,7 @@ export function AccountDayBoard({ day, isToday, sub, showSettingsLink = false, h
           <ul className="pieces" aria-label={`${label}의 조각`}>
             {day.moments.map((p, i) => (
               <li key={p.id} className={`piece ${p.photo ? "photo" : `note ${NOTE[i % NOTE.length]}`}${p.id === lastNewId ? " is-new" : ""}`}>
-                {/* 비공개 경로를 공용 이미지 최적화/캐시에 보내지 않는다. */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                {p.photo ? <img src={p.photo.src} width={p.photo.width} height={p.photo.height} alt="조각 사진" /> : null}
+                {p.photo ? <PhotoImage src={photoThumbSrc(p.photo)} width={p.photo.width} height={p.photo.height} alt="조각 사진" /> : null}
                 <div className="piece-meta">
                   <time>{p.time}</time>
                   <button className="piece-edit" type="button" disabled={pending} data-edit={p.id} aria-label={`${label} ${p.time} 조각 수정`} onClick={() => openMoment(p, "edit")}>수정</button>
@@ -375,7 +371,7 @@ export function AccountDayBoard({ day, isToday, sub, showSettingsLink = false, h
                 {compose.mode === "add" ? <PhotoInput file={photoFile} enabled={photosEnabled} disabled={pending} onChange={(file) => {
                   setPhotoFile(file);
                   photoRequestId.current = null;
-                  setPhotoFailure("");
+                  setPhotoFailure(null);
                 }} /> : null}
               </>
             )}
@@ -384,7 +380,7 @@ export function AccountDayBoard({ day, isToday, sub, showSettingsLink = false, h
             <p role="status" aria-live="polite">{pending ? "저장 중…" : ""}</p>
             <div className="pop-actions">
               <button className="btn-ghost" type="button" disabled={pending} onClick={cancel}>{compose.mode === "delete" ? "취소" : "닫기"}</button>
-              <button className="btn-main" type="submit" disabled={pending || !!latest?.missing}>{pending && compose.mode === "add" && photoFile ? "저장 중…" : compose.mode === "delete" ? "지우기" : compose.mode === "edit" ? "고치기" : "저장"}</button>
+              <button className="btn-main" type="submit" disabled={pending || !!latest?.missing || (compose.mode === "add" && !!photoFile && !isUsablePhoto(photoFile))}>{pending && compose.mode === "add" && photoFile ? "저장 중…" : compose.mode === "delete" ? "지우기" : compose.mode === "edit" ? "고치기" : "저장"}</button>
             </div>
           </form>
         </dialog>

@@ -20,7 +20,7 @@ export type MomentRef = { id: string; version: number };
 export type PgDiaryStore = {
   getDay(userId: string, date: string): Promise<Day | null>;
   listMonth(userId: string, year: number, month: number): Promise<Day[]>;
-  createMoment(userId: string, body: string): Promise<Result<MomentRef, "invalid_body" | "not_found">>;
+  createMoment(userId: string, body: string): Promise<Result<MomentRef, "invalid_body" | "not_found" | "limit_reached">>;
   updateMoment(
     userId: string,
     id: string,

@@ -11,6 +11,7 @@
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanupAll, readDisposableEnv, type DisposableDatabase, type HarnessEnv } from "./helpers";
+import { withOwner } from "./f2-support";
 import { UUID_RE, appBackend, endAllPools, freshMigratedDb, openAppPool } from "./f3-support";
 import {
   MISSING_UUID,
@@ -713,6 +714,34 @@ describe("concurrency over two real app-role connections", () => {
         expect(updated.filter((r) => !r.ok)).toEqual([{ ok: false, error: "conflict" }]);
         const secondBody = updated[0]!.ok ? "uno" : "dos";
         expect(await summaryRows(env, db, u)).toEqual([{ local_date: TODAY, body: secondBody, version: 2 }]);
+      });
+    },
+    CASE_TIMEOUT,
+  );
+
+  it(
+    "daily limit: with 99 moments two concurrent creates give one success and one limit_reached; deleting frees a place and another day or user is unaffected",
+    async () => {
+      await withStore(async ({ db, store, clock }) => {
+        const u = await createUser(env, db);
+        const other = await createUser(env, db);
+        await withOwner(env, db, (c) => c.query(
+          `INSERT INTO pod.diary_moments (user_id, local_date, occurred_at, time_zone, body)
+           SELECT $1::uuid, $2::date, $3::timestamptz, 'Asia/Seoul', 'seed ' || n FROM generate_series(1, 99) n`, [u, TODAY, NOW],
+        ));
+        const [s1, s2] = await twoStores(db);
+        const results = await Promise.all([s1.createMoment(u, "one"), s2.createMoment(u, "two")]);
+        const wins = results.filter((r) => r.ok);
+        expect(wins).toHaveLength(1);
+        expect(results.filter((r) => !r.ok)).toEqual([{ ok: false, error: "limit_reached" }]);
+        expect(await momentRows(env, db, u)).toHaveLength(100);
+        expect(await store.createMoment(u, "101번째")).toEqual({ ok: false, error: "limit_reached" });
+        await create(store, other, "다른 사용자");
+        expect(await store.deleteMoment(u, okValue(wins[0]!, "winner").id, 1)).toEqual({ ok: true, value: null });
+        await create(store, u, "지운 자리");
+        expect(await store.createMoment(u, "다시 가득")).toEqual({ ok: false, error: "limit_reached" });
+        clock.set("2026-11-02T15:00:00.000Z"); // 서울 2026-11-03 00:00
+        await create(store, u, "다음 날");
       });
     },
     CASE_TIMEOUT,

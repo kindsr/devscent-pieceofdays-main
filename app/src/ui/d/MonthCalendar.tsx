@@ -1,6 +1,8 @@
 import Link from "next/link";
 import type { DiaryDay } from "@/shared/diary";
 import { WEEK, dateLabel } from "@/shared/local-date";
+import { photoThumbSrc } from "@/shared/photos";
+import { PhotoImage } from "./PhotoImage";
 import { SAMPLE_IMAGES } from "./sample-images";
 
 /**
@@ -25,8 +27,9 @@ export function MonthCalendar({ year, month, days, today, picked, includeSummary
             <span className="n" aria-hidden="true">
               {d}
             </span>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            {cover?.photo ? <img src={cover.photo.src} alt="" width={cover.photo.width} height={cover.photo.height} /> : cover?.image ? <img src={SAMPLE_IMAGES[cover.image].src} alt="" /> : null}
+            {cover?.photo ? <PhotoImage compact src={photoThumbSrc(cover.photo)} alt="" width={cover.photo.width} height={cover.photo.height} />
+              // eslint-disable-next-line @next/next/no-img-element
+              : cover?.image ? <img src={SAMPLE_IMAGES[cover.image].src} alt="" /> : null}
           </Link>
         </li>,
       );

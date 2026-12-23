@@ -1,10 +1,12 @@
 /** 사진 journal의 짧은 DB 단계. 객체 I/O는 이 모듈의 트랜잭션 밖에서 한다. */
 import "server-only";
 import { randomUUID } from "node:crypto";
-import type { PhotoError } from "@/shared/photos";
+import { MOMENT_DAY_MAX } from "@/shared/diary";
+import { PHOTO_DAY_MAX, PHOTO_TOTAL_MAX, type PhotoError } from "@/shared/photos";
 import { seoulLocalDate } from "@/shared/local-date";
 import { withTransaction, type Db, type Tx } from "../db/pool";
 import type { SessionSubject } from "../account/lifecycle";
+import { diaryUsage } from "../diary/limits.pg";
 import type { MomentRef } from "../diary/store";
 import type { Result } from "../result";
 import type { NormalizedPhoto } from "./blob-store";
@@ -56,6 +58,10 @@ export async function reservePhotoUpload(
       await tx.query("UPDATE pod.photo_uploads SET status = 'abandoned', updated_at = clock_timestamp() WHERE id = $1::uuid", [row.id]);
       await enqueue(tx, row.id, row.object_key);
     }
+    // 재전송은 위에서 이미 답했다. 새 사진만 S3 전송 전에 상한을 본다. 전송 중인 예약도 자리를 차지한다.
+    const usage = await diaryUsage(tx, viewer.userId, seoulLocalDate(new Date()));
+    if (usage.photos_today + usage.uploading >= PHOTO_DAY_MAX || usage.photos_total + usage.uploading >= PHOTO_TOTAL_MAX
+      || usage.moments_today + usage.uploading >= MOMENT_DAY_MAX) return { ok: false, error: "limit_reached" };
     const upload = { id: randomUUID(), key: `photos/${randomUUID()}.jpg`, token: randomUUID() };
     await tx.query(
       `INSERT INTO pod.photo_uploads (id, user_id, request_id, fingerprint, object_key, status, lease_token, lease_until)

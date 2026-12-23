@@ -5,7 +5,7 @@
 //   sealSession/readSession·verifyActiveAccount·createPgDiaryStore·setFontKey를 그대로 쓴다. DB·lifecycle·codec·F3는 mock하지 않는다.
 // - mock은 요청 입력뿐이다: next/headers(headers·cookies), react cache(요청 번호별 memo seam, f4-dal.test.ts와 같은 이유).
 //   액션 호출 하나 = 새 POST 요청 하나(h.request 증가). env는 vi.stubEnv로 넣고 되돌린다.
-// - 제품 getAppDb는 모듈 전역 Pool을 만든다. 사례마다 모듈을 새로 불러오고 finally에서 그 Pool을 닫는다.
+// - 제품 getAppDb는 프로세스 전역 Pool 하나를 만든다. 사례마다 모듈을 새로 불러오고 finally에서 그 Pool을 닫고 전역 자리를 비운다.
 // - owner 연결은 사용자 준비·결과 확인에만 쓴다. 탈퇴는 실제 lifecycle.requestWithdrawal(app role Pool)로 커밋한다.
 import net from "node:net";
 import path from "node:path";
@@ -170,6 +170,8 @@ async function withActions<T>(envMap: Record<string, string>, fn: (a: Actions) =
     if (envMap.POD_DATABASE_URL) {
       const pool = (await import(/* @vite-ignore */ POOL_MODULE)) as { getAppDb: () => pg.Pool };
       await pool.getAppDb().end().catch(() => undefined);
+      // 닫은 Pool이 다음 사례에 남지 않게 프로세스 전역 자리도 비운다.
+      delete (globalThis as Record<symbol, unknown>)[Symbol.for("pieceofdays.appDb")];
     }
   }
 }
