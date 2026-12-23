@@ -27,7 +27,9 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
         <h1 tabIndex={-1}>{AUTH_TEXT.loginTitle}</h1>
       </header>
       <p className="auth-lead">
-        사진과 메모로 하루를 남기고 돌아보는 기록장이에요. 원하면 AI가 그날의 조각을 짧은 글로 정리해 줘요. 기록은 나만 볼 수 있고 무료예요.
+        <span>사진과 메모로 하루를 남기고 돌아보는 무료 기록장이에요.</span>
+        <span>다른 이용자에게는 내 기록이 보이지 않아요.</span>
+        <span>설정에서 켜면 AI가 그날의 조각을 글로 정리해 줘요.</span>
       </p>
       <div className="auth-body">
         {error ? (

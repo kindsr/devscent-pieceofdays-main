@@ -28,7 +28,7 @@ export const AUTH_TEXT = {
   login: "로그인",
   cancel: "취소",
   tryLink: "브라우저 기록장",
-  tryNote: "체험판 기록은 이 브라우저에만 있고 계정으로 옮겨지지 않아요. 설정에서 내려받아 두세요.",
+  tryNote: "체험판 기록은 이 브라우저에만 있고 계정으로 옮겨지지 않아요. 체험판의 설정에서 내려받아 두세요.",
   termsLink: "이용약관",
   privacyLink: "개인정보 처리방침",
 } as const;
