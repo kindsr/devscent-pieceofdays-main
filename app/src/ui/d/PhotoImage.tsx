@@ -25,9 +25,10 @@ function RetryingImage({ src, width, height, alt, compact = false }: Props) {
       setFailed(true);
       return;
     }
-    retries.current++;
     timer.current = setTimeout(() => {
       timer.current = null;
+      // 예약이 취소될 수 있으므로 실제로 다시 부를 때 센다.
+      retries.current++;
       setLoad((n) => n + 1);
     }, wait);
   }, []);
