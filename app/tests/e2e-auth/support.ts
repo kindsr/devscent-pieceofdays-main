@@ -44,7 +44,7 @@ export const TEXT = {
   signedIn: "로그인됐어요",
   signedInBody: "기록 쓰기·불러오기는 다음 단계에서 연결돼요.",
   tryLink: "브라우저 기록장",
-  tryNote: "체험판 기록은 이 브라우저에만 있고 계정으로 옮겨지지 않아요. 설정에서 내려받아 두세요.",
+  tryNote: "체험판 기록은 이 브라우저에만 있고 계정으로 옮겨지지 않아요. 체험판의 설정에서 내려받아 두세요.",
 } as const;
 
 function envOf(name: string): string {

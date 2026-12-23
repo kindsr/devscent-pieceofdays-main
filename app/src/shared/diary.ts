@@ -3,6 +3,9 @@ import type { PhotoRef } from "./photos";
 
 /** UI와 서버가 함께 쓰는 기록 타입(PLAN_mvp-domain-storage §1·§3). 서버 모듈을 import하지 않는다. */
 
+/** 사용자당 하루(서울)에 남겨 둘 수 있는 조각 수. 사진 조각도 센다. */
+export const MOMENT_DAY_MAX = 100;
+
 /** 예시 이미지 키(앱 동봉 정적 자산). 실제 사진 업로드는 PRD Q1 결정 후. */
 export type SampleImageKey = "window" | "noodle" | "ginkgo";
 

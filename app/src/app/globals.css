@@ -245,6 +245,7 @@ html[data-record-font="hand"] { --font-record: var(--font-hand); }
 .auth-page { max-width: 420px; margin-inline: auto; }
 .auth-page .board-head { margin-bottom: var(--s-1); }
 .auth-page .auth-lead { color: var(--muted); margin-bottom: var(--s-3); }
+.auth-page .auth-lead span { display: block; text-wrap: balance; }
 .auth-page .auth-body { gap: var(--s-2); }
 .auth-page .auth-status { min-height: 0; }
 .auth-page .auth-trial { margin-top: var(--s-2); padding-top: var(--s-3); border-top: 1px dashed var(--muted); }
@@ -271,6 +272,10 @@ html[data-record-font="hand"] { --font-record: var(--font-hand); }
 .photo-filename { overflow-wrap: anywhere; word-break: break-word; font-size: 14px; }
 .photo-preview { display: block; width: auto; max-width: 100%; height: auto; max-height: 180px; object-fit: contain; justify-self: start; }
 .photo-input .text-btn { justify-self: start; }
+/* 조각 사진을 못 불러왔을 때. 기록 글꼴이 아닌 화면 글꼴로 안내한다. */
+.photo-failed { display: grid; gap: 4px; padding: var(--s-1); border: 1px dashed var(--ink); border-radius: 4px; }
+.piece .photo-failed p { font-family: var(--font-ui); font-size: 14px; }
+.photo-failed .text-btn { justify-self: start; }
 
 /* AI 하루 이야기(docs/design/story). 날짜 머리 다음, 조각 위의 전체 폭 종이 블록. 본문은 기록 글꼴·64ch·줄바꿈 보존. */
 .story { display: grid; gap: var(--s-1); background: var(--surface); border: var(--border); border-radius: 4px; padding: var(--s-3); margin: 0 0 var(--s-4); }

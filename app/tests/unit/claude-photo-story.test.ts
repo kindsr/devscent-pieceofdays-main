@@ -375,3 +375,20 @@ describe("generateClaudePhotoStory deadline and cancellation", () => {
     expect(f.calls[0]?.signal?.aborted).toBe(true);
   });
 });
+
+describe("회고 길이 지시(2026-12-23 사용자 확정)", () => {
+  it("메모가 많으면 길게, 한두 개뿐이면 짧게 쓰고 없는 기분을 만들지 말라고 지시한다", async () => {
+    let system = "";
+    const fetch = async (_url: unknown, init?: RequestInit) => {
+      system = (JSON.parse(String(init?.body)) as { system: string }).system;
+      return new Response(null, { status: 500 });
+    };
+    const generate = await load();
+    await generate(
+      { apiKey: "ci-only-not-a-secret", model: "claude-sonnet-5-5" },
+      { date: "2026-12-20", moments: [{ time: "09:00", text: "메모", photo: null }] },
+      { fetch: fetch as never },
+    );
+    for (const text of ["350~450자", "250~350자", "두세 문장으로 짧게", "없는 기분·반응·감각을 새로 만들지 않는다"]) expect(system).toContain(text);
+  });
+});

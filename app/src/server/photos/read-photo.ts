@@ -20,7 +20,7 @@ export async function readPhoto(
     const bytes = await blobs.get(initial.object_key, signal);
     if (!bytes || bytes.length < 1 || bytes.length > PHOTO_OUTPUT_MAX_BYTES || bytes.length !== initial.byte_length
       || createHash("sha256").update(bytes).digest("hex") !== initial.sha256) return { ok: false, error: "unavailable" };
-    // JPEG header metadata만 읽는다. GET은 정규화/재인코딩하지 않는다.
+    // JPEG header metadata만 읽는다. 여기서는 재인코딩하지 않는다(줄인 사진은 확인이 끝난 뒤 route가 만든다).
     const metadata = await sharp(bytes, { limitInputPixels: PHOTO_MAX_PIXELS }).metadata();
     if (metadata.format !== "jpeg" || metadata.width !== initial.width || metadata.height !== initial.height
       || initial.width > PHOTO_MAX_SIDE || initial.height > PHOTO_MAX_SIDE) return { ok: false, error: "unavailable" };

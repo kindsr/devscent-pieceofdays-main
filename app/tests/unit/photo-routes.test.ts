@@ -3,10 +3,11 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { NextRequest } from "next/server";
+import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_DIR } from "./auth-b1-support";
 
-type PhotoError = "invalid_request" | "invalid_body" | "invalid_photo" | "photo_too_large" | "not_signed_in" | "forbidden" | "conflict" | "busy" | "unavailable";
+type PhotoError = "invalid_request" | "invalid_body" | "invalid_photo" | "photo_too_large" | "not_signed_in" | "forbidden" | "conflict" | "busy" | "limit_reached" | "unavailable";
 type Result<T, E extends string> = { ok: true; value: T } | { ok: false; error: E };
 type Photo = { bytes: Buffer; sha256: string; width: number; height: number; contentType: "image/jpeg" };
 type Ref = { id: string; version: number };
@@ -255,7 +256,7 @@ describe("POST /photos/upload request boundary", () => {
   it("maps normalization and storage service refusals to fixed HTTP/JSON errors without falling back to a text-only write", async () => {
     const post = await handler("upload");
     const encoded = await multipart();
-    const statuses: Record<PhotoError, number> = { invalid_request: 400, invalid_body: 400, invalid_photo: 400, photo_too_large: 413, not_signed_in: 401, forbidden: 403, conflict: 409, busy: 503, unavailable: 503 };
+    const statuses: Record<PhotoError, number> = { invalid_request: 400, invalid_body: 400, invalid_photo: 400, photo_too_large: 413, not_signed_in: 401, forbidden: 403, conflict: 409, busy: 503, limit_reached: 429, unavailable: 503 };
     for (const error of ["invalid_photo", "photo_too_large", "busy", "unavailable"] as const) {
       h.normalizeReply = { ok: false, error };
       await failure(await post(request(streamOf(encoded.bytes).stream)), statuses[error], error);
@@ -345,6 +346,48 @@ describe("GET /photos/[id] private response adapter", () => {
     expect(Buffer.from(await response.arrayBuffer())).toEqual(JPEG);
     const args = h.reads[0]!;
     expect(args[0]).toBe(h.db); expect(args[1]).toBe(h.blobs); expect(args[2]).toEqual({ userId: USER, gen: 7 }); expect(args[3]).toBe(PHOTO_ID);
+  });
+
+  const sized = (query: string) => new NextRequest(`${BASE}/photos/${PHOTO_ID}${query}`);
+
+  it("size=thumb returns a 640px JPEG made from the bytes readPhoto verified, keeps the private headers and never enlarges a small photo", async () => {
+    const get = await handler("read");
+    for (const [width, height, expected] of [[2560, 1280, [640, 320]], [1200, 1600, [480, 640]], [48, 32, [48, 32]]] as const) {
+      const bytes = await sharp({ create: { width, height, channels: 3, background: "#5078a0" } }).jpeg({ quality: 85 }).toBuffer();
+      h.readReply = { ok: true, value: { bytes, contentType: "image/jpeg" } };
+      const response = await get(sized("?size=thumb"), context());
+      expect(response.status).toBe(200); privateHeaders(response);
+      expect(response.headers.get("content-type")).toBe("image/jpeg");
+      const metadata = await sharp(Buffer.from(await response.arrayBuffer())).metadata();
+      expect([metadata.format, metadata.width, metadata.height]).toEqual(["jpeg", ...expected]);
+      expect(h.reads.at(-1)!.slice(2, 4), "same ownership and integrity check as the original").toEqual([{ userId: USER, gen: 7 }, PHOTO_ID]);
+    }
+  });
+
+  it("size=thumb gives no image when readPhoto refuses or the bytes cannot be resized", async () => {
+    const get = await handler("read");
+    for (const [reply, status] of [
+      [{ ok: false, error: "not_found" }, 404], [{ ok: false, error: "unavailable" }, 503],
+      [{ ok: true, value: { bytes: Buffer.from(SECRET), contentType: "image/jpeg" } }, 503],
+    ] as [ReadResult, number][]) {
+      h.readReply = reply;
+      const response = await get(sized("?size=thumb"), context());
+      expect(response.status).toBe(status); privateHeaders(response);
+      expect(response.headers.get("content-type")).not.toContain("image/");
+      expect(await response.text()).not.toContain(SECRET);
+    }
+    expect(logText()).not.toContain(SECRET);
+  });
+
+  it("any other size is the same private 404 and reads nothing; a signed-out request is still 401", async () => {
+    const get = await handler("read");
+    for (const query of ["?size=", "?size=full", "?size=THUMB", "?size=640", "?size=thumb&size=thumb", "?size=thumb&size=full"]) {
+      const response = await get(sized(query), context());
+      expect(response.status, query).toBe(404); privateHeaders(response);
+    }
+    expect(h.reads).toEqual([]);
+    h.viewer = { kind: "signed_out" };
+    expect((await get(sized("?size=full"), context())).status).toBe(401);
   });
 
   it("returns no photo bytes for signed-out/fixture/unavailable viewers or unconfigured storage, always with private response headers", async () => {

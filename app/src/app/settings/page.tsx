@@ -9,6 +9,7 @@ import { AUTH_TEXT } from "@/shared/auth-messages";
 import { FontSettings } from "@/ui/d/FontSettings";
 import { AccountReflectionSettings } from "@/ui/d/AccountReflectionSettings";
 import { AccountStorySettings } from "@/ui/d/AccountStorySettings";
+import { LegalLinks } from "@/ui/d/LegalLinks";
 import { TrialLinks } from "@/ui/d/TrialLinks";
 
 // 계정 영역은 요청 사용자에 따라 다르므로 정적 생성·공용 캐시를 쓰지 않는다.
@@ -99,6 +100,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
         </section>
       ) : null}
       <TrialLinks />
+      <LegalLinks />
     </>
   );
 }
