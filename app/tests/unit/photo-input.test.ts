@@ -135,17 +135,60 @@ describe("private photo normalization", () => {
     expect(await run(animated)).toEqual({ ok: false, error: "invalid_photo" });
   });
 
-  it("admits one normalization at a time, returns busy to an overlapping call, and releases the slot after success or rejection", async () => {
+  /** toBuffer를 시험이 풀어 줄 때까지 붙잡는다. 동시에 처리 중인 최대 수를 센다. */
+  function holdOutput() {
+    const prototype = Object.getPrototypeOf(sharp()) as { toBuffer: (...args: unknown[]) => unknown };
+    const real = prototype.toBuffer;
+    const seen = { active: 0, max: 0, release: [] as (() => void)[] };
+    vi.spyOn(prototype, "toBuffer").mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      seen.active++;
+      seen.max = Math.max(seen.max, seen.active);
+      try {
+        await new Promise<void>((resolve) => { seen.release.push(resolve); });
+        return await (real.apply(this, args) as Promise<unknown>);
+      } finally { seen.active--; }
+    });
+    return seen;
+  }
+
+  it("processes one photo at a time, lets four more wait their turn, refuses the sixth as busy, and frees the slot after success or rejection", async () => {
     const run = await normalize();
     const image = await solid().png().toBuffer();
-    const first = run(image);
-    expect(await run(image)).toEqual({ ok: false, error: "busy" });
-    await expectJpeg(photoValue(await first), 32, 16);
+    const held = holdOutput();
+    const accepted = Array.from({ length: 5 }, () => run(image));
+    expect(await run(image), "one running and four waiting").toEqual({ ok: false, error: "busy" });
+    for (let i = 0; i < 5; i++) {
+      await vi.waitFor(() => expect(held.release).toHaveLength(i + 1));
+      held.release[i]!();
+    }
+    for (const result of await Promise.all(accepted)) expect(result).toMatchObject({ ok: true });
+    expect(held.max, "never two native operations at once").toBe(1);
+    vi.restoreAllMocks();
     expect(await run(Buffer.from("ci-only-corrupt-photo"))).toEqual({ ok: false, error: "invalid_photo" });
     await expectJpeg(photoValue(await run(image)), 32, 16);
   });
 
-  it("sets the native five-second processing bound, holds the slot until native timeout settles, then permits a later request", async () => {
+  it("gives up waiting after ten seconds as busy, and a caller that gave up does not consume a later turn", async () => {
+    const run = await normalize();
+    const image = await solid().png().toBuffer();
+    const held = holdOutput();
+    const first = run(image);
+    await vi.waitFor(() => expect(held.release).toHaveLength(1));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let settled = false;
+    const waiting = run(image).then((result) => { settled = true; return result; });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await waiting).toEqual({ ok: false, error: "busy" });
+    vi.useRealTimers();
+    held.release[0]!();
+    expect(await first).toMatchObject({ ok: true });
+    vi.restoreAllMocks();
+    await expectJpeg(photoValue(await run(image)), 32, 16);
+  });
+
+  it("sets the native five-second processing bound, holds the slot until native timeout settles, then runs the waiting request", async () => {
     const run = await normalize();
     const image = await solid().png().toBuffer();
     const prototype = Object.getPrototypeOf(sharp()) as { toBuffer: (...args: unknown[]) => unknown; timeout: (options: { seconds: number }) => unknown };
@@ -155,11 +198,15 @@ describe("private photo normalization", () => {
     const pending = run(image);
     await vi.waitFor(() => expect(stalled).toHaveBeenCalled(), { timeout: 1000 });
     expect(bound.mock.calls.some(([options]) => options?.seconds === 5), "native processing timeout is configured").toBe(true);
-    expect(await run(image), "a pending native operation still owns the single slot").toEqual({ ok: false, error: "busy" });
+    const calls = stalled.mock.calls.length;
+    const next = run(image);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(stalled.mock.calls.length, "a pending native operation still owns the single slot").toBe(calls);
     nativeTimeout(new Error("timeout: 0% complete")); // Sharp v0.35.5 native timeout error shape.
-    expect(await pending).toEqual({ ok: false, error: "unavailable" });
     stalled.mockRestore();
     bound.mockRestore();
+    expect(await pending).toEqual({ ok: false, error: "unavailable" });
+    await expectJpeg(photoValue(await next), 32, 16);
     await expectJpeg(photoValue(await run(image)), 32, 16);
   });
 });

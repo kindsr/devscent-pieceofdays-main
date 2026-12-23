@@ -16,7 +16,7 @@ export const runtime = "nodejs";
 const REQUEST_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const STATUS: Record<PhotoError, number> = {
   invalid_request: 400, invalid_body: 400, invalid_photo: 400, photo_too_large: 413,
-  not_signed_in: 401, forbidden: 403, conflict: 409, busy: 503, unavailable: 503,
+  not_signed_in: 401, forbidden: 403, conflict: 409, busy: 503, limit_reached: 429, unavailable: 503,
 };
 const PRIVATE = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
 const failure = (error: PhotoError) => Response.json({ ok: false, error }, { status: STATUS[error], headers: PRIVATE });

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { PHOTO_INPUT_MAX_BYTES } from "@/shared/photos";
+import { isUsablePhoto } from "./photo-upload";
 
 /** File은 작성 초안 소유자가 유지한다. URL은 미리보기가 살아 있는 동안만 유지한다. */
 export function PhotoInput({ file, onChange, enabled, disabled }: {
@@ -19,7 +19,7 @@ export function PhotoInput({ file, onChange, enabled, disabled }: {
     setPreview(url);
     return () => { if (url) URL.revokeObjectURL(url); };
   }, [file]);
-  const invalid = file && (file.size > PHOTO_INPUT_MAX_BYTES || !["image/jpeg", "image/png", "image/webp"].includes(file.type));
+  const invalid = !!file && !isUsablePhoto(file);
   return (
     <div className="photo-input">
       <label className="lbl" htmlFor={id}>사진 1장</label>
@@ -27,7 +27,7 @@ export function PhotoInput({ file, onChange, enabled, disabled }: {
         aria-describedby={`${id}-hint`} aria-invalid={invalid || undefined}
         onChange={(event) => onChange(event.target.files?.[0] ?? null)} />
       <p className="hint" id={`${id}-hint`}>{enabled
-        ? "선택 사항이에요. JPEG·PNG·WebP, 최대 8MiB. HEIC는 지원하지 않아요."
+        ? "선택 사항이에요. JPEG·PNG·WebP, 최대 8MiB. HEIC와 4,000만 화소가 넘는 고화질 사진은 올릴 수 없어요."
         : "사진 저장을 준비 중이에요. 지금은 메모로 남길 수 있어요."}</p>
       {file ? <>
         <p className="photo-filename">{file.name}</p>

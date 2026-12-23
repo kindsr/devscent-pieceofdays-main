@@ -74,10 +74,11 @@ test("PC and phone log in independently to one account without another grant; a 
     await expect(piece(pc, initial)).toHaveCount(1);
     await expectLayoutOk(pc, `${desktop}: saved board`);
     const pcImage = piece(pc, initial).getByRole("img", { name: "조각 사진", exact: true });
-    const photoPath = await pcImage.getAttribute("src");
-    expect(photoPath).toMatch(/^\/photos\/[0-9a-f-]{36}$/);
+    const thumbPath = await pcImage.getAttribute("src");
+    expect(thumbPath).toMatch(/^\/photos\/[0-9a-f-]{36}\?size=thumb$/);
+    const photoPath = thumbPath!.replace("?size=thumb", ""); // 원본 bytes 보존은 원본 주소로 확인한다.
     await expect.poll(() => pcImage.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(48);
-    const pcBytes = await pcContext.request.get(photoPath!, { maxRedirects: 0 });
+    const pcBytes = await pcContext.request.get(photoPath, { maxRedirects: 0 });
     expect(pcBytes.status()).toBe(200);
     expect(pcBytes.headers()["content-type"]).toBe("image/jpeg");
     expect(pcBytes.headers()["cache-control"]).toBe("private, no-store");
@@ -88,9 +89,9 @@ test("PC and phone log in independently to one account without another grant; a 
     await phone.reload();
     await expect(piece(phone, initial)).toHaveCount(1);
     const phoneImage = piece(phone, initial).getByRole("img", { name: "조각 사진", exact: true });
-    await expect(phoneImage).toHaveAttribute("src", photoPath!);
+    await expect(phoneImage).toHaveAttribute("src", thumbPath!);
     await expect.poll(() => phoneImage.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(48);
-    const phoneBytes = await phoneContext.request.get(photoPath!, { maxRedirects: 0 });
+    const phoneBytes = await phoneContext.request.get(photoPath, { maxRedirects: 0 });
     expect(phoneBytes.status()).toBe(200);
     expect(createHash("sha256").update(await phoneBytes.body()).digest("hex")).toBe(photoHash);
     await expectLayoutOk(phone, `${mobile}: reloaded PC creation`);
@@ -107,8 +108,8 @@ test("PC and phone log in independently to one account without another grant; a 
     await pc.reload();
     await expect(piece(pc, edited)).toHaveCount(1);
     await expect(piece(pc, initial)).toHaveCount(0);
-    await expect(piece(pc, edited).getByRole("img", { name: "조각 사진", exact: true })).toHaveAttribute("src", photoPath!);
-    const afterMemoEdit = await pcContext.request.get(photoPath!, { maxRedirects: 0 });
+    await expect(piece(pc, edited).getByRole("img", { name: "조각 사진", exact: true })).toHaveAttribute("src", thumbPath!);
+    const afterMemoEdit = await pcContext.request.get(photoPath, { maxRedirects: 0 });
     expect(afterMemoEdit.status()).toBe(200);
     expect(createHash("sha256").update(await afterMemoEdit.body()).digest("hex"), "memo edit keeps original server photo bytes").toBe(photoHash);
     await expectLayoutOk(pc, `${desktop}: reloaded phone edit`);
@@ -126,7 +127,7 @@ test("PC and phone log in independently to one account without another grant; a 
       await expect(day, `${device}: the requested day is selected`).toHaveAttribute("aria-current", "date");
       await expect(piece(page, edited)).toHaveCount(1);
       const image = piece(page, edited).getByRole("img", { name: "조각 사진", exact: true });
-      await expect(image).toHaveAttribute("src", photoPath!);
+      await expect(image).toHaveAttribute("src", thumbPath!);
       await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(48);
       await expectLayoutOk(page, `${device}: day detail`);
     }
@@ -169,7 +170,7 @@ test("PC and phone log in independently to one account without another grant; a 
     await phone.getByRole("button", { name: "로그아웃", exact: true }).click();
     await expect(phone).toHaveURL(`${AUTH_BASE}/login?notice=signed_out`);
     await expect(phone.getByText(TEXT.signedOut, { exact: true })).toBeVisible();
-    const phoneDenied = await phoneContext.request.get(photoPath!, { maxRedirects: 0 });
+    const phoneDenied = await phoneContext.request.get(photoPath, { maxRedirects: 0 });
     expect(phoneDenied.status()).toBe(401);
     expect(phoneDenied.headers()["content-type"]).not.toContain("image/");
     expect(phoneDenied.headers()["cache-control"]).toBe("private, no-store");
@@ -183,13 +184,13 @@ test("PC and phone log in independently to one account without another grant; a 
     await expect(pc.getByRole("button", { name: "로그아웃", exact: true }), "phone logout leaves the PC session active").toBeVisible();
     await pc.goto(recordPath);
     await expect(piece(pc, edited)).toHaveCount(1);
-    expect((await pcContext.request.get(photoPath!, { maxRedirects: 0 })).status(), "phone logout leaves PC photo access active").toBe(200);
+    expect((await pcContext.request.get(photoPath, { maxRedirects: 0 })).status(), "phone logout leaves PC photo access active").toBe(200);
     await expect(pc.locator("html")).toHaveAttribute("data-record-font", "serif");
     await pc.goto("/settings");
     await pc.getByRole("button", { name: "로그아웃", exact: true }).click();
     await expect(pc).toHaveURL(`${AUTH_BASE}/login?notice=signed_out`);
     await expect(pc.getByText(TEXT.signedOut, { exact: true })).toBeVisible();
-    const pcDenied = await pcContext.request.get(photoPath!, { maxRedirects: 0 });
+    const pcDenied = await pcContext.request.get(photoPath, { maxRedirects: 0 });
     expect(pcDenied.status()).toBe(401);
     expect(pcDenied.headers()["content-type"]).not.toContain("image/");
     await pc.goto(recordPath);

@@ -33,6 +33,9 @@ const h = vi.hoisted(() => ({
   dbThrow: null as null | Error,
   queries: [] as { sql: string; params: unknown[] }[],
   reply: null as null | ((sql: string, params: unknown[]) => unknown),
+  txEnds: [] as string[], // BEGIN·COMMIT·ROLLBACK
+  released: 0,
+  todayMoments: 0, // 상한 판정이 읽는 오늘 조각 수
 }));
 
 vi.mock("next/headers", () => ({
@@ -66,12 +69,16 @@ vi.mock("@/server/db/pool", async (importOriginal) => {
     getAppDb: () => {
       h.dbCalls++;
       if (h.dbThrow) throw h.dbThrow;
-      return {
-        query: async (sql: string, params: unknown[] = []) => {
-          h.queries.push({ sql, params });
-          return h.reply!(sql, params);
-        },
+      const query = async (sql: string, params: unknown[] = []) => {
+        h.queries.push({ sql, params });
+        return h.reply!(sql, params);
       };
+      // createMoment의 짧은 트랜잭션. 시작·끝 문장은 기록하지 않고 센다.
+      const inTx = async (sql: string, params?: unknown[]) => {
+        if (/^(BEGIN|COMMIT|ROLLBACK)\b/.test(sql)) { h.txEnds.push(sql.split(" ")[0]!); return { rows: [], rowCount: 0 }; }
+        return query(sql, params);
+      };
+      return { query, connect: async () => ({ query: inTx, release: () => { h.released++; } }) };
     },
   };
 });
@@ -90,6 +97,7 @@ type ActionError =
   | "invalid_font"
   | "invalid_reflection_time"
   | "not_found"
+  | "limit_reached"
   | "conflict";
 type ActionResult<T> = { ok: true; value: T } | { ok: false; error: ActionError };
 type Actions = {
@@ -164,6 +172,8 @@ type DbMode = "ok" | "conflict" | "missing";
 function replyFor(mode: DbMode) {
   return (sql: string, params: unknown[]): QueryReply => {
     const s = sql.replace(/\s+/g, " ");
+    if (/FROM pod\.users WHERE id = \$1::uuid FOR UPDATE/.test(s)) return { rows: [{ "?column?": 1 }], rowCount: 1 };
+    if (/AS moments_today/.test(s)) return { rows: [{ moments_today: h.todayMoments, photos_today: 0, photos_total: 0, uploading: 0 }], rowCount: 1 };
     if (/INSERT INTO pod\.diary_moments/.test(s)) return { rows: [{ id: MOMENT_ID, version: 1 }], rowCount: 1 };
     if (/UPDATE pod\.diary_moments/.test(s))
       return mode === "ok" ? { rows: [{ id: String(params[0]), version: Number(params[2]) + 1 }], rowCount: 1 } : { rows: [], rowCount: 0 };
@@ -208,6 +218,9 @@ beforeEach(() => {
   h.viewerCalls = [];
   h.dbCalls = 0;
   h.queries = [];
+  h.txEnds = [];
+  h.released = 0;
+  h.todayMoments = 0;
   h.reply = replyFor("ok");
 });
 
@@ -527,6 +540,21 @@ describe("success and domain results are returned as F3 gives them", () => {
     expect(await a.saveSummaryAction(today, 2, "   ")).toEqual({ ok: true, value: null });
     newRequest();
     expect(await a.setFontAction("hand")).toEqual({ ok: true, value: "hand" });
+  });
+
+  it("the 100th moment of the day is saved; at 100 the next one is limit_reached with no INSERT and the connection is returned", async () => {
+    const a = await loadActions();
+    h.todayMoments = 99;
+    newRequest();
+    expect(await a.createMomentAction("백 번째")).toEqual({ ok: true, value: { id: MOMENT_ID, version: 1 } });
+    expect(mutations().filter((q) => /INSERT/.test(q.sql))).toHaveLength(1);
+    h.queries = [];
+    h.todayMoments = 100;
+    newRequest();
+    expect(await a.createMomentAction("백한 번째")).toEqual({ ok: false, error: "limit_reached" });
+    expect(h.queries.filter((q) => /INSERT/.test(q.sql))).toEqual([]);
+    expect(h.txEnds).toEqual(["BEGIN", "COMMIT", "BEGIN", "COMMIT"]);
+    expect(h.released).toBe(2);
   });
 
   it("stale versions → conflict and missing rows → not_found, including versions beyond int4", async () => {

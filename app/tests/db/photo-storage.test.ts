@@ -14,7 +14,7 @@ import { loadLifecycle, setPending } from "./f4-lifecycle-support";
 
 type Photo = { bytes: Buffer; sha256: string; width: number; height: number; contentType: "image/jpeg" };
 type Viewer = { userId: string; gen: number };
-type ErrorCode = "invalid_request" | "invalid_body" | "invalid_photo" | "photo_too_large" | "not_signed_in" | "forbidden" | "conflict" | "busy" | "unavailable";
+type ErrorCode = "invalid_request" | "invalid_body" | "invalid_photo" | "photo_too_large" | "not_signed_in" | "forbidden" | "conflict" | "busy" | "limit_reached" | "unavailable";
 type Blobs = { put: (key: string, photo: Photo, signal?: AbortSignal) => Promise<void>; get: (key: string, signal?: AbortSignal) => Promise<Buffer | null>; delete: (key: string, signal?: AbortSignal) => Promise<void> };
 type Stats = { processed: number; deleted: number; failed: number; busy: number };
 type Api = {
@@ -301,6 +301,69 @@ describe("private photo journal, app-role storage and account boundaries", () =>
         expect(blobs.deletes).toContain(blobs.puts[0]);
         expect(blobs.objects.has(blobs.puts[0]!)).toBe(false);
         expect(await tracked(db, blobs.puts[0]!)).toBeGreaterThan(0);
+      }
+    });
+  }, 90_000);
+
+  /** 상한 직전 상태를 owner로 만든다. 객체는 저장소에 없다(개수 판정만 본다). */
+  const seedPhotos = (db: DisposableDatabase, userId: string, count: number, daysAgo = 0) => withOwner(env, db, (c) => c.query(
+    `WITH seeds AS MATERIALIZED (SELECT gen_random_uuid() AS photo_id, gen_random_uuid() AS moment_id FROM generate_series(1, $2::int)),
+     at AS MATERIALIZED (SELECT clock_timestamp() - make_interval(days => $3::int) AS t),
+     u AS (INSERT INTO pod.photo_uploads (id, user_id, request_id, fingerprint, object_key, status, lease_token, lease_until)
+       SELECT photo_id, $1::uuid, gen_random_uuid(), repeat('a', 64), 'photos/' || photo_id || '.jpg', 'ready', gen_random_uuid(), now() FROM seeds RETURNING id),
+     m AS (INSERT INTO pod.diary_moments (id, user_id, local_date, occurred_at, time_zone, body)
+       SELECT moment_id, $1::uuid, (t AT TIME ZONE 'Asia/Seoul')::date, t, 'Asia/Seoul', 'seed' FROM seeds, at RETURNING id)
+     INSERT INTO pod.moment_photos (id, user_id, moment_id, sha256, mime_type, byte_length, width, height)
+       SELECT photo_id, $1::uuid, moment_id, repeat('b', 64), 'image/jpeg', 100, 10, 10 FROM seeds`, [userId, count, daysAgo],
+  ));
+
+  it("photo limits: the 30th of the day is stored, the next is refused before PUT, a replay still answers, and the total limit counts other days", async () => {
+    await withApi("photolimits", async (api, pool, db) => {
+      const userId = await createUser(env, db);
+      const viewer = { userId, gen: 1 };
+      const blobs = new FakeBlobs();
+      await seedPhotos(db, userId, 29);
+      const last = { requestId: randomUUID(), memo: "서른 번째", photo: await photo() };
+      const first = okValue(await api.create(pool, blobs, viewer, last), "30th photo");
+      const next = { requestId: randomUUID(), memo: "서른한 번째", photo: await photo() };
+      expect(await api.create(pool, blobs, viewer, next)).toEqual({ ok: false, error: "limit_reached" });
+      expect(blobs.puts, "refused before any object transfer").toHaveLength(1);
+      expect((await uploads(db, userId)).filter((row) => row.request_id === next.requestId)).toEqual([]);
+      expect(await api.create(pool, blobs, viewer, last), "a committed request is confirmed at the limit").toEqual({ ok: true, value: { ...first, replayed: true } });
+      const store = (await loadCreatePgDiaryStore())(pool);
+      okValue(await store.createMoment(userId, "메모는 아직 남길 수 있다"), "text moment at the photo limit");
+      expect(await store.deleteMoment(userId, first.moment.id, 1)).toEqual({ ok: true, value: null });
+      expect((await api.create(pool, blobs, viewer, next)).ok, "deleting a photo frees a place").toBe(true);
+
+      const total = await createUser(env, db);
+      await seedPhotos(db, total, 999, 40);
+      expect((await api.create(pool, blobs, { userId: total, gen: 1 }, { ...next, requestId: randomUUID() })).ok, "1000th photo").toBe(true);
+      expect(await api.create(pool, blobs, { userId: total, gen: 1 }, { ...next, requestId: randomUUID() })).toEqual({ ok: false, error: "limit_reached" });
+    });
+  }, 90_000);
+
+  it("an upload in progress already holds its place: a concurrent photo and a concurrent text moment cannot pass the limits", async () => {
+    await withApi("photolimitrace", async (api, pool, db) => {
+      const viewers = [{ userId: await createUser(env, db), gen: 1 }, { userId: await createUser(env, db), gen: 1 }] as const;
+      await seedPhotos(db, viewers[0].userId, 29);
+      await withOwner(env, db, (c) => c.query(
+        `INSERT INTO pod.diary_moments (user_id, local_date, occurred_at, time_zone, body)
+         SELECT $1::uuid, (now() AT TIME ZONE 'Asia/Seoul')::date, now(), 'Asia/Seoul', 'seed' FROM generate_series(1, 99)`, [viewers[1].userId],
+      ));
+      const store = (await loadCreatePgDiaryStore())(pool);
+      for (const [index, viewer] of viewers.entries()) {
+        const blobs = new FakeBlobs();
+        const entered = gate();
+        const release = gate();
+        blobs.beforePut = async () => { entered.resolve(); await release.promise; };
+        const first = api.create(pool, blobs, viewer, { requestId: randomUUID(), memo: "전송 중", photo: await photo() });
+        try {
+          await bounded(entered.promise);
+          expect(await api.create(pool, blobs, viewer, { requestId: randomUUID(), memo: "동시 사진", photo: await photo() })).toEqual({ ok: false, error: "limit_reached" });
+          if (index === 1) expect(await store.createMoment(viewer.userId, "동시 메모")).toEqual({ ok: false, error: "limit_reached" });
+        } finally { release.resolve(); }
+        expect((await first).ok).toBe(true);
+        expect(blobs.puts).toHaveLength(1);
       }
     });
   }, 90_000);

@@ -48,10 +48,15 @@ vi.mock("pg", () => {
 const POOL_MODULE = path.join(APP_DIR, "src", "server", "db", "pool.ts");
 const FAKE_URL = "postgres://pod_ci_app:ci-only-app-not-a-secret@127.0.0.1:5432/pod_ci_pool_0000000000000000";
 
+/** 제품 Pool은 route bundle마다가 아니라 프로세스에 하나다. 사례마다 전역 자리를 비워 새로 시작한다. */
+const POOL_KEY = Symbol.for("pieceofdays.appDb");
+const clearSharedPool = () => { delete (globalThis as Record<symbol, unknown>)[POOL_KEY]; };
+
 type PoolApi = { getAppDb: () => unknown; parseDbPoolMax: (value: string | undefined) => number };
 
 async function freshPool(): Promise<PoolApi> {
   vi.resetModules();
+  clearSharedPool();
   h.constructed = [];
   h.networkCalls = [];
   const mod = (await import(/* @vite-ignore */ POOL_MODULE)) as Record<string, unknown>;
@@ -75,6 +80,7 @@ const INVALID: readonly string[] = [
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  clearSharedPool();
 });
 
 describe("parseDbPoolMax: optional POD_DATABASE_POOL_MAX format", () => {
