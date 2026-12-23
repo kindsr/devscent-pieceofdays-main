@@ -704,7 +704,7 @@ function tags(html: string, tag: string): Map<string, string>[] {
 const postForms = (html: string, action: string) =>
   tags(html, "form").filter((f) => f.get("action") === action && (f.get("method") ?? "").toLowerCase() === "post");
 
-const TRY_NOTE = "체험판 기록은 이 브라우저에만 있고 계정으로 옮겨지지 않아요. 설정에서 내려받아 두세요.";
+const TRY_NOTE = "체험판 기록은 이 브라우저에만 있고 계정으로 옮겨지지 않아요. 체험판의 설정에서 내려받아 두세요.";
 const WITHDRAW_NOTICE = "계정 탈퇴는 아직 준비 중이에요.";
 const decode = (html: string) => html.replace(/&amp;/g, "&").replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"');
 
